@@ -46,6 +46,23 @@ int main(void)
           hb_cs_delay(99) == hb_cs_delay(HB_CS_TRIES - 1),
           "pauses stay about a second or two, none of them runs long");
 
+    CHECK(hb_cs_xq_warmup_needed(HB_CODEC_SBC_XQ, "AirPods Pro") &&
+          hb_cs_xq_warmup_needed(HB_CODEC_SBC_XQ, "Nicolas's airpods - Find My") &&
+          hb_cs_xq_warmup_needed(HB_CODEC_SBC_XQ, "Beats Fit Pro") &&
+          hb_cs_xq_warmup_needed(HB_CODEC_SBC_XQ, "Powerbeats Pro"),
+          "xq warmup: active for AirPods / Beats / Powerbeats on SBC-XQ");
+    CHECK(!hb_cs_xq_warmup_needed(HB_CODEC_SBC, "AirPods Pro") &&
+          !hb_cs_xq_warmup_needed(HB_CODEC_AUTO, "AirPods Pro") &&
+          !hb_cs_xq_warmup_needed(HB_CODEC_SBC_HQ, "AirPods Pro"),
+          "xq warmup: off for non-XQ codecs even on AirPods");
+    CHECK(!hb_cs_xq_warmup_needed(HB_CODEC_SBC_XQ, "WH-1000XM5") &&
+          !hb_cs_xq_warmup_needed(HB_CODEC_SBC_XQ, "Xbox Wireless Headset") &&
+          !hb_cs_xq_warmup_needed(HB_CODEC_SBC_XQ, "") &&
+          !hb_cs_xq_warmup_needed(HB_CODEC_SBC_XQ, NULL),
+          "xq warmup: off for non-Apple headsets and empty/NULL names");
+    CHECK(HB_XQ_WARMUP_MS >= 2000 && HB_XQ_WARMUP_MS <= 5000,
+          "xq warmup: delay stays short (2-5 s)");
+
     printf(fails ? "FAILED (%d)\n" : "ALL OK (0 failures)\n", fails);
     return fails != 0;
 }
