@@ -4386,19 +4386,22 @@ int main(void)
              * page of the most recent saved headset every 12 s, for 10 min,
              * never after a manual Disconnect or a case close (it pages us
              * itself when it comes out), never while a page command waits. */
-            long idle_t0 = now_ms(), next_auto = now_ms() + hb_auto_gap_ms(g_bg_pages), window = 600000;
+            int init_gap = hb_auto_gap_ms(g_bg_pages);
+            if (!init_gap && hci_usb_is_external()) init_gap = HB_USB_IDLE_GAP_MS;
+            long idle_t0 = now_ms(), next_auto = now_ms() + init_gap, window = 600000;
             /* Case close: no page during settle (bounce). After settle, page
              * again so buds taken out of the case are found (XM often waits). */
             int auto_ok = r != RUN_AWAY;
             int from_auto = (r == RUN_AUTO_IDLE);
             int away_armed = (r == RUN_AWAY);
+            int usb_stop = 0;
             long away_page_until = 0;
             long last_page_seen = 0;
             if (away_armed && ini.ok) {
                 next_auto = g_case_until > 0 ? g_case_until + 200 : now_ms() + 2700;
                 away_page_until = now_ms() + 180000; /* keep looking for 3 min after case */
             }
-            if (g_bg_pages && !hb_auto_page_ok(g_bg_pages))
+            if (!hci_usb_is_external() && g_bg_pages && !hb_auto_page_ok(g_bg_pages))
                 log_line("auto: background pages used up (%d), only listening until Connect or a wake", g_bg_pages);
             (void)woke_up();
             g_lw_used = 0;
@@ -4476,6 +4479,7 @@ int main(void)
                     next_auto = now_ms() + 1500;
                     auto_ok = 1;
                     g_bg_pages = 0;
+                    usb_stop = 0;
                 }
                 bg_tick(&ini);
                 lw_tick(&ini);
@@ -4537,23 +4541,26 @@ int main(void)
                 paused = g_ctl.paused;
                 ac_on = g_ctl.auto_connect;
                 CTL_UNLOCK(&g_ctl);
+                int usb_cont = !usb_stop &&
+                               hb_usb_idle_page_ok(hci_usb_is_external(), paused, held(ini.addr),
+                                                   ac_on && ini.ok && !hb_block_has(ini.addr) &&
+                                                   access(AUTO_OFF_FILE, F_OK) != 0);
                 if (auto_ok && !paused && (!from_auto || (ac_on && hci_usb_is_external())) &&
                     ini.ok && !held(ini.addr) && !cmd_waiting() &&
-                    hb_auto_page_ok(g_bg_pages) &&
-                    now_ms() >= next_auto && now_ms() - idle_t0 < window) {
+                    (usb_cont || (hb_auto_page_ok(g_bg_pages) && now_ms() - idle_t0 < window)) &&
+                    now_ms() >= next_auto) {
                     btlink *back = NULL;
                     unsigned bpsm = 0;
                     int got;
-                    log_line("auto: one background page of %s", ini.name[0] ? ini.name : "the saved headset");
+                    if (!usb_cont || g_bg_pages < HB_AUTO_PAGES || g_bg_pages % 10 == 0)
+                        log_line("auto: one background page of %s", ini.name[0] ? ini.name : "the saved headset");
                     g_user_connect = 0;
                     btlink_page_scan_hold(hci, 0);
                     g_bg_page = 1;
                     got = try_saved(hci, &ini, &back, &bpsm, HB_BG_PAGE_MS);
                     g_bg_page = 0;
                     (void)woke_up();              /* the page blocked up to 5 s */
-                    g_bg_pages++;
-                    if (!got && !hb_auto_page_ok(g_bg_pages))
-                        log_line("auto: %d background pages done, now only listening", g_bg_pages);
+                    if (g_bg_pages < 1000000) g_bg_pages++;
                     if (got) {
                         case_settle_clear();
                         note_event("%s turned on, connecting", ini.name[0] ? ini.name : "Headset");
@@ -4562,6 +4569,15 @@ int main(void)
                         break;
                     }
                     if (hb_stop_requested() || transport_dead(hci)) break;
+                    {
+                        int pc;
+                        CTL_LOCK(&g_ctl);
+                        pc = !strcmp(g_ctl.why, "powercycle");
+                        CTL_UNLOCK(&g_ctl);
+                        if (pc) usb_stop = 1;
+                    }
+                    if ((!usb_cont || usb_stop) && !hb_auto_page_ok(g_bg_pages))
+                        log_line("auto: %d background pages done, now only listening", g_bg_pages);
                     btlink_page_scan_hold(hci, 1);
                     set_why("");
                     write_status("disconnected");
@@ -4570,6 +4586,8 @@ int main(void)
                         /* Case reopen: page every ~3 s, reset budget if empty. */
                         if (!hb_auto_page_ok(g_bg_pages)) g_bg_pages = 0;
                         next_auto = now_ms() + 4500;
+                    } else if (usb_cont && !usb_stop) {
+                        next_auto = now_ms() + HB_USB_IDLE_GAP_MS;
                     } else {
                         next_auto = now_ms() + hb_auto_gap_ms(g_bg_pages);   /* backoff after this attempt */
                     }

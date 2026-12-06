@@ -84,4 +84,13 @@ int hb_startup_autoconnect(int setting_on, int bt_external, int have_saved);
 #define HB_SWITCH_SETTLE_MS 1500
 int hb_switch_settle_ms(int live, int confirmed);
 
+/* Continuous idle paging on a dedicated external USB Bluetooth adapter:
+ * the console's DualSense stays on the internal chip, so gentle periodic
+ * paging has no controller impact and reconnects earbuds (e.g. AirPods)
+ * taken out of their case even after sitting idle past the 3 min / 3 page
+ * internal-chip limits. Disabled when paused, manually held, or on the
+ * internal console chip. */
+#define HB_USB_IDLE_GAP_MS 6000
+int hb_usb_idle_page_ok(int bt_external, int paused, int held, int have_saved);
+
 #endif

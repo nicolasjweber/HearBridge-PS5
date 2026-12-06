@@ -92,3 +92,8 @@ int hb_switch_settle_ms(int live, int confirmed)
     if (!live) return 0;
     return confirmed ? HB_SWITCH_SETTLE_MS : HB_SWITCH_SETTLE_MS + 1000;
 }
+
+int hb_usb_idle_page_ok(int bt_external, int paused, int held, int have_saved)
+{
+    return bt_external != 0 && !paused && !held && have_saved != 0;
+}
