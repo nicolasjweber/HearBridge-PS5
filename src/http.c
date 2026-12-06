@@ -251,7 +251,7 @@ static int status_json(hb_ctl *c, char *o, int max)
         "\"chip\":{\"vid\":\"%s\",\"pid\":\"%s\",\"vendor\":\"%s\",\"family\":\"%s\",\"mediatek\":%d,\"profile\":\"%s\"},"
         "\"adapter\":{\"external\":%d,\"node\":\"%s\",\"pref\":\"%s\",\"nodes\":%s,\"adapters\":%s},"
         "\"lat_extra\":{\"backoff_ms\":%d,\"normal_ms\":%d,\"auto\":%d,\"auto_ms\":%d},"
-        "\"battery\":{\"status\":\"%s\",\"level\":%d,\"pct\":%d,\"src\":\"%s\",\"none\":%d},\"hs_moves\":%d,"
+        "\"battery\":{\"status\":\"%s\",\"level\":%d,\"pct\":%d,\"src\":\"%s\",\"none\":%d,\"left\":%d,\"left_chg\":%d,\"right\":%d,\"right_chg\":%d,\"case\":%d,\"case_chg\":%d},\"hs_moves\":%d,"
         "\"link\":{\"score\":%d,\"rssi\":%d,\"lq\":%d,\"drops_min\":%d},"
         "\"night\":{\"on\":%d,\"db10\":%d},\"batt_alert\":{\"level\":%d,\"seq\":%u},\"rest_watch\":%d,\"usb_audio\":%d,\"usb_audio_name\":\"%s\",\"usb_sony\":%d,\"usb_esp\":%d,\"usb_sony_name\":\"%s\",\"usb_esp_name\":\"%s\",\"key_vol\":%d,\"auto_connect\":%d,"
         "\"game\":{\"avail\":%d,\"id\":\"%s\",\"name\":\"%s\",\"profile\":%d,\"active\":%d,\"exact\":%d,\"from\":\"%s\",\"dirty\":%d,\"saved\":%s},\"events\":%s}",
@@ -273,7 +273,8 @@ static int status_json(hb_ctl *c, char *o, int max)
         c->lat_backoff_ms, c->lat_normal_ms, c->latency_auto != 0, c->lat_auto_ms,
         (c->batt_chg > 0 || c->battery == AVRCP_BATT_EXTERNAL) ? "charging" : avrcp_battery_key(c->battery),
         avrcp_battery_level(c->battery), c->batt_pct,
-        c->batt_pct < 0 ? "" : c->batt_src == 1 ? "hf" : c->batt_src == 2 ? "apple" : "", c->batt_none, c->hs_moves,
+        c->batt_pct < 0 ? "" : c->batt_src == 1 ? "hf" : c->batt_src == 2 ? "apple" : c->batt_src == 3 ? "aap" : "", c->batt_none,
+        c->batt_l, c->batt_l_chg, c->batt_r, c->batt_r_chg, c->batt_case, c->batt_case_chg, c->hs_moves,
         c->link_score, c->link_rssi == 127 ? 0 : c->link_rssi, c->link_lq, c->drops_min,
         c->night, c->night_db10, c->batt_alert, c->batt_alert_seq, c->rest_watch, c->usb_audio, ua_name, c->usb_sony, c->usb_esp, ua_sony, ua_esp, c->key_vol, c->auto_connect,
         c->game_avail, c->game_id, gname, c->game_profile, c->game_active, c->game_exact, gfrom, c->game_dirty, gl, ev);
