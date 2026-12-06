@@ -76,6 +76,9 @@ void ctl_init(hb_ctl *c, const char *version)
     c->batt_src = 0;
     c->batt_chg = -1;
     c->batt_none = 0;
+    c->batt_l = c->batt_l_chg = -1;
+    c->batt_r = c->batt_r_chg = -1;
+    c->batt_case = c->batt_case_chg = -1;
     c->link_rssi = 127;
     c->link_lq = -1;
     c->link_score = -1;
@@ -123,6 +126,9 @@ void ctl_clear_link(hb_ctl *c, int drop_device)
     c->batt_src = 0;
     c->batt_chg = -1;
     c->batt_none = 0;
+    c->batt_l = c->batt_l_chg = -1;
+    c->batt_r = c->batt_r_chg = -1;
+    c->batt_case = c->batt_case_chg = -1;
     c->link_rssi = 127;
     c->link_lq = -1;
     c->link_score = -1;

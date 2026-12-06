@@ -328,6 +328,11 @@ check(/bat crit/.test(el('batv').innerHTML), 'page: HFP low percent is red');
 STATUS.battery = { status: '', level: -1, pct: -1, none: 1 };
 global.hbTest.req('/api/status');
 check(/Not shown by this headset/.test(el('batm').innerHTML), 'page: nothing reported: "Not shown by this headset"');
+STATUS.battery = { status: '', level: -1, pct: 72, src: 'aap', none: 0, left: 85, left_chg: 0, right: 72, right_chg: 0, case: 60, case_chg: 1 };
+global.hbTest.req('/api/status');
+check(/L 85%/.test(el('batv').innerHTML) && /R 72%/.test(el('batv').innerHTML) && /Case 60%/.test(el('batv').innerHTML) &&
+  /bat chg/.test(el('batv').innerHTML) && /L 85% · R 72%/.test(el('batm').innerHTML),
+  'page: AirPods L/R/Case battery gauges and compact summary');
 STATUS.battery = { status: '', level: -1, pct: -1, none: 0 };
 global.hbTest.req('/api/status');
 // games: main screen only shows that a game's sound is on; Settings has save / remove
