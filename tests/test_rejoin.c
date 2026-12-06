@@ -90,6 +90,18 @@ int main(void)
         CHECK(spins == 0, "scan: once no inquiry fits, the scan loop is done at once (no spin)");
         CHECK(HB_PAIR_CALLBACK_MS >= 8000 && HB_PAIR_CALLBACK_MS <= 10000,
               "pairing link hung up: listen 8 to 10 s for the headset to call back before paging");
+        CHECK(hb_usb_idle_page_ok(1, 0, 0, 1) == 1,
+              "usb idle: active on external USB dongle when not paused or held");
+        CHECK(hb_usb_idle_page_ok(0, 0, 0, 1) == 0,
+              "usb idle: off on internal console chip");
+        CHECK(hb_usb_idle_page_ok(1, 1, 0, 1) == 0,
+              "usb idle: off when manually disconnected/paused");
+        CHECK(hb_usb_idle_page_ok(1, 0, 1, 1) == 0,
+              "usb idle: off when device is held");
+        CHECK(hb_usb_idle_page_ok(1, 0, 0, 0) == 0,
+              "usb idle: off when no saved headset");
+        CHECK(HB_USB_IDLE_GAP_MS >= 3000 && HB_USB_IDLE_GAP_MS <= 15000,
+              "usb idle: gentle polling gap between 3 s and 15 s");
     }
     CHECK(hb_startup_autoconnect(1, 1, 1) == 1,
           "startup autoconnect: enabled + USB dongle + saved headset -> active");
