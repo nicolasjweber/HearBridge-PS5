@@ -2326,7 +2326,7 @@ static void note_event(const char *fmt, ...)
 /* Codec change on the open link: the hb_cswitch in-place steps (asked
  * codec, then plain SBC). 1 = streaming again; 0 = the link is gone or the
  * headset refused both, g_cs then holds the reconnect steps. */
-static int codec_switch_in_place(avdtp_session *av, btlink *link, int want, int no_xq)
+static int codec_switch_in_place(avdtp_session *av, btlink *link, int want, int no_xq, int quiet)
 {
     hb_cs_begin(&g_cs, want, no_xq);
     while (g_cs.step == HB_CS_INPLACE || g_cs.step == HB_CS_INPLACE_SBC) {
@@ -2338,7 +2338,7 @@ static int codec_switch_in_place(avdtp_session *av, btlink *link, int want, int 
     }
     if (g_cs.step == HB_CS_DONE) {
         log_line("switch: now %s, headset stayed connected", av->codec.name ? av->codec.name : "SBC");
-        note_event("Sound quality changed");
+        if (!quiet) note_event("Sound quality changed");
         g_cs.step = HB_CS_IDLE;
         return 1;
     }
@@ -2551,6 +2551,7 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     int lat_changed = 0;
     hb_latency lat;
     int cs_want = -1, cs_no_xq = 0, switched = 0;
+    int xq_warmup = 0, silent_switch = 0;
     int vol_applied = 0, vol_auto = 0;   /* headset volume sent once on connect */
     unsigned char forget_addr[6];        /* RUN_FORGOT: delete after the clean disconnect */
     unsigned char switch_from[6];        /* RUN_SWITCH_IN: the headset we leave */
@@ -2678,11 +2679,22 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     CTL_LOCK(&g_ctl);
     want_codec = g_ctl.codec_pref;
     CTL_UNLOCK(&g_ctl);
+    if (!cap) cap = avcap2_session_open();
+    if (!cap) {
+        log_line("stream: Avcap2 open failed");
+        goto done;
+    }
     {
-        int av_ok;
+        int av_ok, setup_codec = want_codec;
+        xq_warmup = hb_cs_xq_warmup_needed(want_codec, ini->name);
+        if (xq_warmup) {
+            setup_codec = HB_CODEC_SBC;
+            log_line("codec: SBC-XQ warm-up for \"%s\" — starting on SBC, switching in %d ms",
+                     ini->name[0] ? ini->name : "-", HB_XQ_WARMUP_MS);
+        }
         av.held_codec = g_prefs.held_codec;
         av.held_bp = g_prefs.held_bp;
-        av_ok = avdtp_setup(&av, link, av_psm, want_codec, g_prefs.auto_no_xq);
+        av_ok = avdtp_setup(&av, link, av_psm, setup_codec, g_prefs.auto_no_xq);
         if (!av_ok && av.unsupported_format) {
             /* Retrying cannot help: the sink cannot take 48 kHz stereo. */
             g_kept_link = 0;
@@ -2709,7 +2721,7 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
             g_user_connect = 1;
             g_av_fail_ms = now_ms();
             av_ok = connect_and_probe(hci, ini, &link, &av_psm, HB_PAGE_MS) == 1 &&
-                    avdtp_setup(&av, link, av_psm, want_codec, g_prefs.auto_no_xq);
+                    avdtp_setup(&av, link, av_psm, setup_codec, g_prefs.auto_no_xq);
             g_user_connect = 0;
         }
         g_kept_link = 0;
@@ -2722,7 +2734,9 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     }
 
 stream_setup:
-    if (want_codec != HB_CODEC_AUTO && av.codec.codec != want_codec) {
+    if (xq_warmup && !(av.codec.avail & (1 << HB_CODEC_SBC_XQ)))
+        xq_warmup = 0;
+    if (!xq_warmup && want_codec != HB_CODEC_AUTO && av.codec.codec != want_codec) {
         /* The headset cannot take what was picked: plain SBC, and the page
          * and this headset's settings say so. */
         log_line("codec: %s does not fit this headset — using %s", hb_codec_key(want_codec),
@@ -2854,12 +2868,14 @@ stream_setup:
     write_status("connected %s", ini->name[0] ? ini->name : "-");
     ctl_set_state("streaming", ini->name);
     if (!switched) notify("hearbridge: connected %s", ini->name[0] ? ini->name : "headphones");
-    else notify("HearBridge: now %s", av.codec.name ? av.codec.name : "SBC");
+    else if (!silent_switch) notify("HearBridge: now %s", av.codec.name ? av.codec.name : "SBC");
     gain_limiter_reset();
     log_line("stream: streaming until stop file or link drop");
     log_line("stream: playing on %s, %s %d kHz", ini->name[0] ? ini->name : "headset",
              av.codec.name ? av.codec.name : "SBC", pk.rate_hz / 1000);
-    note_event("Playing on %s", ini->name[0] ? ini->name : "the headset");
+    if (!silent_switch)
+        note_event("Playing on %s", ini->name[0] ? ini->name : "the headset");
+    silent_switch = 0;
 
     samples = 0;
     xq_bad_s = xq_low_s = 0;
@@ -3101,7 +3117,17 @@ stream_setup:
         }
         if (req_codec >= 0) {
             log_line("stream: codec %s picked on the page", hb_codec_key(req_codec));
+            xq_warmup = 0;
+            silent_switch = 0;
             cs_want = req_codec;
+            cs_no_xq = g_prefs.auto_no_xq;
+        }
+        if (xq_warmup && cs_want < 0 && now_ms() - t_start >= HB_XQ_WARMUP_MS) {
+            log_line("codec: SBC-XQ warm-up done (%d ms on SBC) — switching to SBC-XQ in place",
+                     HB_XQ_WARMUP_MS);
+            xq_warmup = 0;
+            silent_switch = 1;
+            cs_want = HB_CODEC_SBC_XQ;
             cs_no_xq = g_prefs.auto_no_xq;
         }
         if (cs_want >= 0) {
@@ -3115,10 +3141,11 @@ stream_setup:
             if (av.codec.codec == resolved) {
                 log_line("stream: codec %s already live, skip switch", hb_codec_key(cs_want));
                 cs_want = -1;
+                silent_switch = 0;
             } else {
                 int ok;
                 persist_gain_if_dirty();
-                ok = codec_switch_in_place(&av, link, cs_want, cs_no_xq);
+                ok = codec_switch_in_place(&av, link, cs_want, cs_no_xq, silent_switch);
                 cs_want = -1;
                 if (ok) {
                     sbc_encoder_close(enc);
@@ -3126,6 +3153,7 @@ stream_setup:
                     switched = 1;
                     goto stream_setup;
                 }
+                silent_switch = 0;
                 note_event("Lost the headset while changing quality, reconnecting");
                 memset(&g_pending, 0, sizeof g_pending);
                 g_pending.kind = CMD_RECONNECT;

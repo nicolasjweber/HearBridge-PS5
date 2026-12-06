@@ -32,4 +32,10 @@ int  hb_cs_next(hb_cswitch *c, int ok, int link_up);
 /* Pause before reconnect attempt n (0-based). */
 long hb_cs_delay(int attempt);
 
+/* AirPods / Beats Dual-Channel SBC-XQ warm-up: start a fresh connection in
+ * Joint Stereo SBC while control channels and dual-bud mirroring settle,
+ * then switch in place to SBC-XQ. */
+#define HB_XQ_WARMUP_MS 3000
+int hb_cs_xq_warmup_needed(int want_codec, const char *name);
+
 #endif
