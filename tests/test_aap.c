@@ -149,6 +149,78 @@ int main(void)
               "battery: single-unit AirPods Max decoded");
     }
 
+    /* Ear detection (0x06 0x00) and battery-rejoin resync + unknown opcode log. */
+    {
+        aap_state e;
+        static const unsigned char ear_both[8] = {
+            0x04, 0x00, 0x04, 0x00, 0x06, 0x00, AAP_EAR_IN_EAR, AAP_EAR_IN_EAR
+        };
+        static const unsigned char ear_case[8] = {
+            0x04, 0x00, 0x04, 0x00, 0x06, 0x00, AAP_EAR_IN_EAR, AAP_EAR_IN_CASE
+        };
+        static const unsigned char ear_disc[8] = {
+            0x04, 0x00, 0x04, 0x00, 0x06, 0x00, AAP_EAR_IN_EAR, AAP_EAR_DISCONNECTED
+        };
+        static const unsigned char unk_pkt[8] = {
+            0x04, 0x00, 0x04, 0x00, 0x09, 0x00, 0x01, 0x02
+        };
+        static const unsigned char bat_both[17] = {
+            0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x02,
+            AAP_COMP_LEFT,  0x01, 80, AAP_STAT_DISCHARGING, 0x01,
+            AAP_COMP_RIGHT, 0x01, 82, AAP_STAT_DISCHARGING, 0x01
+        };
+        static const unsigned char bat_case_only[12] = {
+            0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x01,
+            AAP_COMP_CASE, 0x01, 90, AAP_STAT_DISCHARGING, 0x01
+        };
+        static const unsigned char bat_one_chg[12] = {
+            0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x01,
+            AAP_COMP_RIGHT, 0x01, 82, AAP_STAT_CHARGING, 0x01
+        };
+        static const unsigned char bat_r_back[12] = {
+            0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x01,
+            AAP_COMP_RIGHT, 0x01, 83, AAP_STAT_DISCHARGING, 0x01
+        };
+
+        logbuf[0] = 0;
+        aap_init(&e, cap, NULL, lg);
+        aap_input(&e, ear_both, (int)sizeof ear_both);
+        CHECK(!aap_take_resync(&e) && e.ear_pri == AAP_EAR_IN_EAR && e.ear_sec == AAP_EAR_IN_EAR,
+              "ear: initial both-in-ear does not trigger resync");
+
+        aap_input(&e, ear_case, (int)sizeof ear_case);
+        CHECK(!aap_take_resync(&e) && e.ear_sec == AAP_EAR_IN_CASE,
+              "ear: one bud in case arms resync without firing yet");
+
+        aap_input(&e, ear_both, (int)sizeof ear_both);
+        CHECK(aap_take_resync(&e) == 1 && aap_take_resync(&e) == 0,
+              "ear: returning both in-ear from in-case schedules resync once");
+
+        aap_input(&e, ear_disc, (int)sizeof ear_disc);
+        CHECK(!aap_take_resync(&e) && e.ear_sec == AAP_EAR_DISCONNECTED,
+              "ear: disconnected secondary bud arms resync");
+        aap_input(&e, ear_both, (int)sizeof ear_both);
+        CHECK(aap_take_resync(&e) == 1 && aap_take_resync(&e) == 0,
+              "ear: returning from disconnected schedules resync once");
+
+        /* Battery fallback: L+R discharging -> case delta (ignored) -> R charging -> R discharging. */
+        aap_input(&e, bat_both, (int)sizeof bat_both);
+        aap_input(&e, bat_case_only, (int)sizeof bat_case_only);
+        CHECK(!aap_take_resync(&e),
+              "battery resync: case-only update while both active does not trigger resync");
+        aap_input(&e, bat_one_chg, (int)sizeof bat_one_chg);
+        CHECK(!aap_take_resync(&e) && e.bud_away == 1,
+              "battery resync: one bud charging arms resync");
+        aap_input(&e, bat_r_back, (int)sizeof bat_r_back);
+        CHECK(aap_take_resync(&e) == 1 && aap_take_resync(&e) == 0,
+              "battery resync: both discharging again triggers resync once");
+
+        /* Unknown opcode is hex-logged for field diagnostics. */
+        aap_input(&e, unk_pkt, (int)sizeof unk_pkt);
+        CHECK(strstr(logbuf, "aap: rx (8 B): 04 00 04 00 09 00 01 02") != NULL,
+              "unknown opcode: logged as hex bytes");
+    }
+
     /* Name hint helper. */
     CHECK(aap_name_hint("AirPods Pro") && aap_name_hint("Nicolas's airpods") &&
           aap_name_hint("Beats Fit Pro") && aap_name_hint("Powerbeats Pro"),

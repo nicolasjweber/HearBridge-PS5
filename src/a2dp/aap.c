@@ -49,6 +49,7 @@ void aap_init(aap_state *a, aap_send_fn send, void *ud, aap_log_fn log)
     a->single.pct = a->single.chg = -1;
     a->battery = -1;
     a->battery_chg = -1;
+    a->ear_pri = a->ear_sec = -1;
 }
 
 void aap_on_open(aap_state *a, long now_ms)
@@ -121,6 +122,30 @@ static void log_summary(aap_state *a)
     }
 }
 
+static const char *ear_name(int v)
+{
+    switch (v) {
+    case AAP_EAR_IN_EAR:       return "in-ear";
+    case AAP_EAR_OUT:          return "out";
+    case AAP_EAR_IN_CASE:      return "in-case";
+    case AAP_EAR_DISCONNECTED: return "disconnected";
+    default:                   return "other";
+    }
+}
+
+static void log_unknown(aap_state *a, const unsigned char *d, int len)
+{
+    char m[96];
+    int i, pos, cap;
+    if (!a->log || a->unk_logged >= 64) return;
+    a->unk_logged++;
+    pos = snprintf(m, sizeof m, "aap: rx (%d B):", len);
+    cap = len < 16 ? len : 16;
+    for (i = 0; i < cap && pos > 0 && (size_t)pos + 4 < sizeof m; i++)
+        pos += snprintf(m + pos, sizeof m - (size_t)pos, " %02x", d[i]);
+    say(a, m);
+}
+
 void aap_input(aap_state *a, const unsigned char *d, int len)
 {
     int i, count;
@@ -139,10 +164,35 @@ void aap_input(aap_state *a, const unsigned char *d, int len)
         return;
     }
 
+    /* Ear detection: 04 00 04 00 06 00 <primary> <secondary> */
+    if (len >= 8 && d[0] == 0x04 && d[1] == 0x00 && d[2] == 0x04 &&
+        d[3] == 0x00 && d[4] == 0x06 && d[5] == 0x00) {
+        int pri = d[6], sec = d[7];
+        if (pri != a->ear_pri || sec != a->ear_sec) {
+            char m[96];
+            snprintf(m, sizeof m, "aap: ear primary=%s (%#x) secondary=%s (%#x)",
+                     ear_name(pri), (unsigned)pri, ear_name(sec), (unsigned)sec);
+            say(a, m);
+            a->ear_pri = pri;
+            a->ear_sec = sec;
+        }
+        if (pri != AAP_EAR_IN_EAR || sec != AAP_EAR_IN_EAR) {
+            a->ear_away = 1;
+        } else if (a->ear_away) {
+            a->ear_away = 0;
+            a->bud_away = 0;
+            a->resync_pending = 1;
+            say(a, "aap: both buds back in ear, scheduling stream resync");
+        }
+        return;
+    }
+
     /* Battery notification: 04 00 04 00 04 00 <count> ... */
     if (len < 7 || d[0] != 0x04 || d[1] != 0x00 || d[2] != 0x04 ||
-        d[3] != 0x00 || d[4] != 0x04 || d[5] != 0x00)
+        d[3] != 0x00 || d[4] != 0x04 || d[5] != 0x00) {
+        log_unknown(a, d, len);
         return;
+    }
 
     prev_l = a->left;
     prev_r = a->right;
@@ -181,6 +231,32 @@ void aap_input(aap_state *a, const unsigned char *d, int len)
         prev_b != a->battery || prev_bc != a->battery_chg) {
         log_summary(a);
     }
+    if (a->single.pct < 0) {
+        int both_active = (a->left.pct >= 0 && a->left.chg == 0 &&
+                           a->right.pct >= 0 && a->right.chg == 0);
+        int one_away = ((a->left.pct >= 0 && a->left.chg == 0) &&
+                        (a->right.pct < 0 || a->right.chg == 1)) ||
+                       ((a->right.pct >= 0 && a->right.chg == 0) &&
+                        (a->left.pct < 0 || a->left.chg == 1));
+        if (both_active) {
+            if (a->bud_away) {
+                a->bud_away = 0;
+                a->ear_away = 0;
+                a->resync_pending = 1;
+                say(a, "aap: both buds active again, scheduling stream resync");
+            }
+            a->bud_seen_both = 1;
+        } else if (a->bud_seen_both && one_away) {
+            a->bud_away = 1;
+        }
+    }
+}
+
+int aap_take_resync(aap_state *a)
+{
+    if (!a || !a->resync_pending) return 0;
+    a->resync_pending = 0;
+    return 1;
 }
 
 static int ci_contains(const char *hay, const char *needle)

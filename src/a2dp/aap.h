@@ -18,6 +18,11 @@
 #define AAP_STAT_DISCHARGING  0x02
 #define AAP_STAT_DISCONNECTED 0x04
 
+#define AAP_EAR_IN_EAR       0x00
+#define AAP_EAR_OUT          0x01
+#define AAP_EAR_IN_CASE      0x02
+#define AAP_EAR_DISCONNECTED 0x03
+
 typedef void (*aap_send_fn)(void *ud, const unsigned char *p, int n);
 typedef void (*aap_log_fn)(const char *msg);
 
@@ -38,12 +43,19 @@ typedef struct {
     int battery;     /* summary 0..100, -1 unknown */
     int battery_chg; /* summary 1/0/-1 */
     int battery_seq;
+    int ear_pri, ear_sec;   /* AAP_EAR_* or -1 unknown */
+    int ear_away;           /* 1 = saw a bud out / in-case / disconnected */
+    int bud_seen_both;      /* 1 = saw both L and R present and discharging */
+    int bud_away;           /* 1 = saw L or R disconnected or charging */
+    int resync_pending;     /* 1 = both buds returned; consume via aap_take_resync() */
+    int unk_logged;         /* cap on unknown-opcode debug lines per link */
 } aap_state;
 
 void aap_init(aap_state *a, aap_send_fn send, void *ud, aap_log_fn log);
 void aap_on_open(aap_state *a, long now_ms);
 void aap_input(aap_state *a, const unsigned char *d, int len);
 void aap_tick(aap_state *a, long now_ms);
+int  aap_take_resync(aap_state *a);
 int  aap_name_hint(const char *name);
 
 #endif

@@ -142,6 +142,8 @@ void btlink_aap_connect(btlink *l);
 int  btlink_aap_battery(const btlink *l, int *left, int *left_chg,
                         int *right, int *right_chg, int *kase, int *kase_chg);
 int  btlink_aap_battery_chg(const btlink *l);
+/* 1 once after AirPods Ear Detection / battery state sees both buds rejoin. */
+int  btlink_aap_take_resync(btlink *l);
 /* Bumped each time the headset itself changed the volume (its buttons/app). */
 int  btlink_avrcp_headset_moves(const btlink *l);
 /* Earbud next / previous track keys step the volume (setting, default on). */

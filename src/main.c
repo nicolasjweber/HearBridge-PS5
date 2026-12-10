@@ -2552,6 +2552,7 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     int lat_changed = 0;
     hb_latency lat;
     int cs_want = -1, cs_no_xq = 0, switched = 0;
+    long aap_resync_at = 0, aap_resync_last = -100000;
     int vol_applied = 0, vol_auto = 0;   /* headset volume sent once on connect */
     unsigned char forget_addr[6];        /* RUN_FORGOT: delete after the clean disconnect */
     unsigned char switch_from[6];        /* RUN_SWITCH_IN: the headset we leave */
@@ -2865,6 +2866,7 @@ stream_setup:
     note_event("Playing on %s", ini->name[0] ? ini->name : "the headset");
 
     samples = 0;
+    aap_resync_at = 0;
     xq_bad_s = xq_low_s = 0;
     xq_drops = btlink_tx_dropped(link);
     t_start = t_stat = now_ms();
@@ -3104,6 +3106,7 @@ stream_setup:
         }
         if (req_codec >= 0) {
             log_line("stream: codec %s picked on the page", hb_codec_key(req_codec));
+            aap_resync_at = 0;
             cs_want = req_codec;
             cs_no_xq = g_prefs.auto_no_xq;
         }
@@ -3135,6 +3138,32 @@ stream_setup:
                 rc = RUN_SWITCH;
                 break;
             }
+        }
+        if (btlink_aap_take_resync(link)) {
+            if (av.codec.codec == HB_CODEC_SBC_XQ && !aap_resync_at &&
+                now_ms() - aap_resync_last >= 10000) {
+                aap_resync_at = now_ms() + 1000;
+                log_line("aap: scheduling in-place SBC-XQ stream resync in 1000 ms");
+            }
+        }
+        if (aap_resync_at && cs_want < 0 && now_ms() >= aap_resync_at) {
+            int ok;
+            aap_resync_at = 0;
+            aap_resync_last = now_ms();
+            log_line("aap: restarting SBC-XQ stream in place to resync both earbuds");
+            persist_gain_if_dirty();
+            ok = codec_switch_in_place(&av, link, av.codec.codec, g_prefs.auto_no_xq);
+            if (ok) {
+                sbc_encoder_close(enc);
+                enc = NULL;
+                switched = 1;
+                goto stream_setup;
+            }
+            note_event("Lost the headset while resyncing audio, reconnecting");
+            memset(&g_pending, 0, sizeof g_pending);
+            g_pending.kind = CMD_RECONNECT;
+            rc = RUN_SWITCH;
+            break;
         }
         if (g_switch_req) {
             int bi = paired_find(g_paired, g_npaired, g_switch_addr);

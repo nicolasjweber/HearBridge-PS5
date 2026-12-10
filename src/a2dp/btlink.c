@@ -2941,6 +2941,11 @@ int btlink_aap_battery_chg(const btlink *l)
     return l ? l->aap.battery_chg : -1;
 }
 
+int btlink_aap_take_resync(btlink *l)
+{
+    return l ? aap_take_resync(&l->aap) : 0;
+}
+
 int btlink_avrcp_requery(btlink *l)
 {
     unsigned char r[32];
