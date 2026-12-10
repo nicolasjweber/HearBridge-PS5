@@ -302,6 +302,8 @@ int avcap2_probe(void)
     return missing ? -1 : 0;
 }
 
+static int g_good_auth_mode = -1;
+
 avcap2_session *avcap2_session_open(void)
 {
     avcap2_session *s;
@@ -344,14 +346,19 @@ avcap2_session *avcap2_session_open(void)
     s->buf = (float *)malloc((size_t)READ_BYTES);
     if (!s->buf) { free(s); return NULL; }
 
-    for (mode = 0; mode <= 2; mode++) {
-        if (open_and_start(s->Init, s->Term, s->Open, s->Close, s->Start,
-                           &s->handle, mode) == 0 && s->handle) {
-            s->auth_mode = mode;
-            opened = 1;
-            break;
+    {
+        int first = g_good_auth_mode >= 0 ? g_good_auth_mode : 0;
+        int last  = g_good_auth_mode >= 0 ? g_good_auth_mode : 2;
+        for (mode = first; mode <= last; mode++) {
+            if (open_and_start(s->Init, s->Term, s->Open, s->Close, s->Start,
+                               &s->handle, mode) == 0 && s->handle) {
+                s->auth_mode = mode;
+                g_good_auth_mode = mode;
+                opened = 1;
+                break;
+            }
+            s->handle = 0;
         }
-        s->handle = 0;
     }
     if (!opened) {
         log_line("avcap2: session Open/Start failed");

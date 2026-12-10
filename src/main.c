@@ -858,7 +858,7 @@ static int g_ad_switch_live, g_ad_close_ok;
 /* Rest mode: the watcher asks the stream to stop (g_rest_stop), the stream
  * leaves g_rest_resume set, the watcher or the idle loop's own clock check
  * sees the wake (g_rest_wake) and the idle loop connects again. */
-static volatile int g_rest_stop, g_rest_resume, g_rest_wake;
+static volatile int g_rest_stop, g_rest_resume, g_rest_wake, g_rest_going_down;
 static void prefs_forget(const unsigned char addr[6]);
 
 /* Deletes everything saved for addr: key (paired.ini, headset.ini when it
@@ -2137,7 +2137,9 @@ static void *rest_thread(void *arg)
     while (!g_game_quit && !hb_stop_requested()) {
         long m = now_ms(), w = wall_ms();
         int woke = hb_resume_gap(pm, m, pw, w, HB_WAKE_GAP_MS);
-        int a = hb_rest_step(&r, hb_rest_sys_going_down(), woke, g_stream_up, m);
+        int down = hb_rest_sys_going_down();
+        int a = hb_rest_step(&r, down, woke, g_stream_up, m);
+        g_rest_going_down = down;
         pm = m;
         pw = w;
         if (a == HB_REST_STOP) {
@@ -2166,7 +2168,7 @@ static void *usb_thread(void *arg)
     while (!g_game_quit && !hb_stop_requested()) {
         unsigned s = hci_usb_node_sig();
         long now = now_ms();
-        if (s != sig || now - last >= 60000) {
+        if (!g_rest_going_down && !g_rest_stop && (s != sig || now - last >= 60000)) {
             sig = s;
             last = now;
             usb_audio_refresh(0);
@@ -2552,6 +2554,7 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     hb_latency lat;
     int cs_want = -1, cs_no_xq = 0, cs_force = 0, switched = 0;
     long next_cap_ms = 0, cap_reopen_ms = 0;
+    int cap_reopens = 0;
     int vol_applied = 0, vol_auto = 0;   /* headset volume sent once on connect */
     unsigned char forget_addr[6];        /* RUN_FORGOT: delete after the clean disconnect */
     unsigned char switch_from[6];        /* RUN_SWITCH_IN: the headset we leave */
@@ -2865,6 +2868,7 @@ stream_setup:
     samples = 0;
     next_cap_ms = 0;
     cap_reopen_ms = 0;
+    cap_reopens = 0;
     xq_bad_s = xq_low_s = 0;
     xq_drops = btlink_tx_dropped(link);
     t_start = t_stat = now_ms();
@@ -3192,6 +3196,8 @@ stream_setup:
         if (nframes > 0) {
             reads_ok++;
             if (peak > peak_seen) peak_seen = peak;
+            cap_reopen_ms = 0;
+            cap_reopens = 0;
         } else {
             /* No capture data: back off briefly when ahead of the clock
              * instead of polling at ~500 Hz; keep the clock fed with
@@ -3199,17 +3205,24 @@ stream_setup:
             if (nframes == 0) {
                 reads_empty++;
                 if (ahead_ms > 0) { next_cap_ms = now + 3; continue; }
-            } else if (now >= cap_reopen_ms) {
-                avcap2_session *new_cap;
-                cap_reopen_ms = now + 2000;
-                log_line("avcap2: capture session stopped, reopening");
-                if (cap) { avcap2_session_close(cap); cap = NULL; }
-                new_cap = avcap2_session_open();
-                if (new_cap) {
-                    cap = new_cap;
-                    cap_reopen_ms = 0;
-                    next_cap_ms = 0;
-                    ctl_event_locked(&g_ctl, "Audio capture restarted");
+            } else if (!g_rest_stop && !g_rest_going_down && !hb_stop_requested()) {
+                if (cap_reopen_ms == 0) {
+                    /* Grace window so rest_thread (250 ms poll) can stop the
+                     * stream before we touch libSceAvcap2 during suspend. */
+                    cap_reopen_ms = now + 3000;
+                } else if (now >= cap_reopen_ms && cap_reopens < 3) {
+                    avcap2_session *new_cap;
+                    cap_reopens++;
+                    cap_reopen_ms = now + 5000;
+                    log_line("avcap2: capture session stopped, reopening (%d of 3)", cap_reopens);
+                    if (cap) { avcap2_session_close(cap); cap = NULL; }
+                    new_cap = avcap2_session_open();
+                    if (new_cap) {
+                        cap = new_cap;
+                        cap_reopen_ms = 0;
+                        next_cap_ms = 0;
+                        ctl_event_locked(&g_ctl, "Audio capture restarted");
+                    }
                 }
             }
             nframes = PCM_CAP_FRAMES / 4;      /* silence keeps the sink fed */
