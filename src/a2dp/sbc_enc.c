@@ -137,9 +137,26 @@ size_t hb_sbc_pcm_bytes(const hb_sbc_state *st)
 
 uint8_t hb_sbc_crc8(const uint8_t *buf, size_t nbits)
 {
+    static uint8_t lut[256];
+    static int lut_ready;
     uint8_t reg = 0x0F;
-    size_t i;
-    for (i = 0; i < nbits; i++) {
+    size_t i, bytes;
+
+    if (!lut_ready) {
+        int b, k;
+        for (b = 0; b < 256; b++) {
+            uint8_t r = (uint8_t)b;
+            for (k = 0; k < 8; k++)
+                r = (r & 0x80u) ? (uint8_t)((r << 1) ^ 0x1Du) : (uint8_t)(r << 1);
+            lut[b] = r;
+        }
+        lut_ready = 1;
+    }
+
+    bytes = nbits >> 3;
+    for (i = 0; i < bytes; i++)
+        reg = lut[reg ^ buf[i]];
+    for (i = bytes << 3; i < nbits; i++) {
         int in = (buf[i >> 3] >> (7 - (i & 7))) & 1;
         int fb = ((reg >> 7) & 1) ^ in;
         reg = (uint8_t)(reg << 1);
@@ -154,9 +171,17 @@ typedef struct { uint8_t *p; size_t pos; } bitw;
 
 static void put_bits(bitw *w, unsigned v, int n)
 {
-    while (n-- > 0) {
-        if ((v >> n) & 1) w->p[w->pos >> 3] |= (uint8_t)(0x80u >> (w->pos & 7));
-        w->pos++;
+    if (n <= 0) return;
+    if (n < (int)(sizeof(unsigned) * 8))
+        v &= (1u << n) - 1u;
+    while (n > 0) {
+        size_t bit = w->pos & 7u;
+        int room = 8 - (int)bit;
+        int take = n < room ? n : room;
+        unsigned chunk = (v >> (n - take)) & ((1u << take) - 1u);
+        w->p[w->pos >> 3] |= (uint8_t)(chunk << (room - take));
+        w->pos += (size_t)take;
+        n -= take;
     }
 }
 
@@ -272,15 +297,6 @@ static void allocate(const hb_sbc_state *st, int nch, int sf[][8],
 
 /* ---- Frame encode ------------------------------------------------------ */
 
-static unsigned quantize(double s, int sf, int nbits)
-{
-    double scale = (double)(2u << sf);           /* 2^(sf+1) */
-    unsigned levels = (1u << nbits) - 1u;
-    double q = floor(((s / scale) + 1.0) * (double)levels / 2.0);
-    if (q < 0.0) q = 0.0;
-    if (q > (double)(levels - 1u)) q = (double)(levels - 1u);
-    return (unsigned)q;
-}
 
 int hb_sbc_encode_frame(hb_sbc_state *st, const int16_t *pcm,
                         uint8_t *out, size_t out_max)
@@ -379,12 +395,29 @@ int hb_sbc_encode_frame(hb_sbc_state *st, const int16_t *pcm,
         out[3] = hb_sbc_crc8(tmp, crcbits);
     }
 
-    for (blk = 0; blk < B; blk++)
-        for (c = 0; c < nch; c++)
-            for (s = 0; s < N; s++)
-                if (bits[c][s])
-                    put_bits(&w, quantize(sb[blk][c][s], sf[c][s], bits[c][s]),
-                             bits[c][s]);
+    {
+        double qhalf[2][8], qmult[2][8];
+        unsigned qmax[2][8];
+        for (c = 0; c < nch; c++) {
+            for (s = 0; s < N; s++) {
+                if (bits[c][s]) {
+                    unsigned levels = (1u << bits[c][s]) - 1u;
+                    double half = 0.5 * (double)levels;
+                    qhalf[c][s] = half;
+                    qmult[c][s] = half / (double)(2u << sf[c][s]);
+                    qmax[c][s] = levels - 1u;
+                }
+            }
+        }
+        for (blk = 0; blk < B; blk++)
+            for (c = 0; c < nch; c++)
+                for (s = 0; s < N; s++)
+                    if (bits[c][s]) {
+                        double q = floor(sb[blk][c][s] * qmult[c][s] + qhalf[c][s]);
+                        unsigned iq = q < 0.0 ? 0u : (q > (double)qmax[c][s] ? qmax[c][s] : (unsigned)q);
+                        put_bits(&w, iq, bits[c][s]);
+                    }
+    }
 
     return (int)flen;
 }

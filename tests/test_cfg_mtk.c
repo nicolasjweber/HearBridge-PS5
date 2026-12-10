@@ -324,6 +324,17 @@ int main(void)
         for (i = 0; i < ncap; i++)
             if ((get16(capd[i]) & 0x3000) != (i == 0 ? 0x2000u : 0x1000u)) pb_ok = 0;
         CHECK(pb_ok, "ring full: later sent as PB=10, PB=01, PB=01, nothing cut");
+        /* Trimming fragmented queued media drops an entire packet unit
+         * (start + conts) without stranding continuation fragments. */
+        ncap = 0; refuse = 6;
+        CHECK(btlink_l2_send_media(l, media, pay, 800), "trim frag: frame 1 queued");
+        CHECK(btlink_l2_send_media(l, media, pay, 800), "trim frag: frame 2 queued");
+        CHECK(btlink_media_trim(l, 1) >= 1, "trim frag: trimmed oldest fragmented frame");
+        run(l, 200);
+        pb_ok = ncap == 3;
+        for (i = 0; i < ncap; i++)
+            if ((get16(capd[i]) & 0x3000) != (i == 0 ? 0x2000u : 0x1000u)) pb_ok = 0;
+        CHECK(pb_ok, "trim frag: remaining frame sent intact as PB=10, PB=01, PB=01");
         /* Dead transport: a real failure, not a silent queue. */
         dead_tx = 1;
         CHECK(!btlink_l2_send_media(l, media, pay, 200), "dead transport: send reports failure");
