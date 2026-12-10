@@ -858,7 +858,7 @@ static int g_ad_switch_live, g_ad_close_ok;
 /* Rest mode: the watcher asks the stream to stop (g_rest_stop), the stream
  * leaves g_rest_resume set, the watcher or the idle loop's own clock check
  * sees the wake (g_rest_wake) and the idle loop connects again. */
-static volatile int g_rest_stop, g_rest_resume, g_rest_wake, g_rest_going_down;
+static volatile int g_rest_stop, g_rest_resume, g_rest_wake, g_rest_going_down, g_rest_down;
 static void prefs_forget(const unsigned char addr[6]);
 
 /* Deletes everything saved for addr: key (paired.ini, headset.ini when it
@@ -2140,6 +2140,7 @@ static void *rest_thread(void *arg)
         int down = hb_rest_sys_going_down();
         int a = hb_rest_step(&r, down, woke, g_stream_up, m);
         g_rest_going_down = down;
+        g_rest_down = r.down;
         pm = m;
         pw = w;
         if (a == HB_REST_STOP) {
@@ -2187,24 +2188,26 @@ static void *game_thread(void *arg)
     CTL_UNLOCK(&g_ctl);
     if (!g_ctl.game_avail) return NULL;
     while (!g_game_quit && !hb_stop_requested()) {
-        char id[16], name[HB_GAME_NAME] = "";
         int i;
-        hb_game_sys_running(id, (int)sizeof id);
-        if (strcmp(id, last)) {
-            if (id[0]) {
-                int gi;
-                hb_game_sys_name(id, name, (int)sizeof name);
+        if (!g_rest_going_down && !g_rest_stop) {
+            char id[16], name[HB_GAME_NAME] = "";
+            hb_game_sys_running(id, (int)sizeof id);
+            if (strcmp(id, last)) {
+                if (id[0]) {
+                    int gi;
+                    hb_game_sys_name(id, name, (int)sizeof name);
+                    CTL_LOCK(&g_ctl);
+                    gi = hb_games_find(&g_games, id);
+                    if (!name[0] && gi >= 0) snprintf(name, sizeof name, "%s", g_games.g[gi].name);
+                    CTL_UNLOCK(&g_ctl);
+                }
+                log_line("game: %s%s%s", id[0] ? id : "none", name[0] ? " " : "", name);
                 CTL_LOCK(&g_ctl);
-                gi = hb_games_find(&g_games, id);
-                if (!name[0] && gi >= 0) snprintf(name, sizeof name, "%s", g_games.g[gi].name);
+                snprintf(g_ctl.game_id, sizeof g_ctl.game_id, "%s", id);
+                snprintf(g_ctl.game_name, sizeof g_ctl.game_name, "%s", name);
                 CTL_UNLOCK(&g_ctl);
+                snprintf(last, sizeof last, "%s", id);
             }
-            log_line("game: %s%s%s", id[0] ? id : "none", name[0] ? " " : "", name);
-            CTL_LOCK(&g_ctl);
-            snprintf(g_ctl.game_id, sizeof g_ctl.game_id, "%s", id);
-            snprintf(g_ctl.game_name, sizeof g_ctl.game_name, "%s", name);
-            CTL_UNLOCK(&g_ctl);
-            snprintf(last, sizeof last, "%s", id);
         }
         for (i = 0; i < 12 && !g_game_quit; i++) usleep(250 * 1000);
     }
@@ -3954,13 +3957,65 @@ static void note_adapter(void)
                  ads[i].internal ? " [console]" : "");
 }
 
+/* Release the Bluetooth controller cleanly before the console enters
+ * rest mode (no open USB transfers or paging while suspending), then
+ * wait quietly until wake, cancelled rest, Stop, or an explicit Connect
+ * after the standby request clears. */
+static void rest_sleep_wait(hci_t *hci, a2dp_session **asess)
+{
+    if (*asess) { a2dp_close(*asess); *asess = NULL; }
+    if (hci->ops) {
+        if (!transport_dead(*hci)) {
+            hci_scan_release(*hci);
+            btlink_release(*hci);
+        }
+        if (hci->ops->close) hci->ops->close(hci->ctx);
+    }
+    memset(hci, 0, sizeof *hci);
+    CTL_LOCK(&g_ctl);
+    g_ctl.chip_vid = -1;
+    g_ctl.chip_pid = -1;
+    g_ctl.chip_family = 0;
+    g_ctl.bt_node[0] = 0;
+    g_ctl.device[0] = 0;
+    CTL_UNLOCK(&g_ctl);
+    write_status("disconnected");
+    ctl_set_state("disconnected", NULL);
+    log_line("rest: released Bluetooth adapter, waiting for wake");
+    (void)woke_up();
+    while (!hb_stop_requested() && (g_rest_down || g_rest_going_down)) {
+        if (!g_rest_going_down) {
+            int go = 0;
+            CTL_LOCK(&g_ctl);
+            if (g_ctl.req_connect) {
+                go = 1;
+                g_ctl.req_connect = 0;
+                g_ctl.paused = 0;
+            }
+            CTL_UNLOCK(&g_ctl);
+            if (go) {
+                g_nhold = 0;
+                g_user_connect = 1;
+                log_line("rest: Connect pressed after standby cleared, waking early");
+                break;
+            }
+        }
+        usleep(250 * 1000);
+    }
+    (void)woke_up();
+}
+
 /* Rest mode resets the Bluetooth USB device: close everything and open it
  * again (quick tries first, then every 5 s) until it is back or Stop. */
 static int reopen_bt(hci_t *hci, a2dp_session **asess, a2dp_open_opts *opts, headset_ini *ini)
 {
     int attempt = 0;
+    int had_hci = hci->ops != NULL;
     char why[160];
-    note_event("Bluetooth adapter reset, starting it again");
+    if (had_hci)
+        note_event("Bluetooth adapter reset, starting it again");
+    else
+        note_event("Console woke up, starting Bluetooth again");
     write_status("reconnecting");
     ctl_set_state("reconnecting", NULL);
     if (*asess) a2dp_close(*asess);
@@ -4003,6 +4058,11 @@ static int reopen_bt(hci_t *hci, a2dp_session **asess, a2dp_open_opts *opts, hea
     CTL_UNLOCK(&g_ctl);
     while (!hb_stop_requested()) {
         int left, ad = 0;
+        if (g_rest_going_down) {
+            attempt = 0;
+            usleep(250 * 1000);
+            continue;
+        }
         CTL_LOCK(&g_ctl);
         ad = g_ctl.req_adapter;
         if (ad) {
@@ -4044,7 +4104,7 @@ static int reopen_bt(hci_t *hci, a2dp_session **asess, a2dp_open_opts *opts, hea
             }
             /* Explicit ugen that is not a Bluetooth adapter (e.g. a hub): say so. */
             sel = hb_adapter_selection(node, (int)sizeof node);
-            if (sel == HB_SEL_NODE && attempt == 1) {
+            if (sel == HB_SEL_NODE && attempt == 4) {
                 const char *p = node;
                 if (!strncmp(p, "/dev/", 5)) p += 5;
                 snprintf(want, sizeof want, "%s", p);
@@ -4342,7 +4402,7 @@ int main(void)
         want_ad = g_ctl.req_adapter;
         if (want_ad) g_ctl.req_adapter = 0;
         CTL_UNLOCK(&g_ctl);
-        if (want_ad || transport_dead(hci)) {
+        if (want_ad || !hci.ops || transport_dead(hci)) {
             int ac_on;
             CTL_LOCK(&g_ctl);
             paused = g_ctl.paused;
@@ -4388,6 +4448,11 @@ int main(void)
         /* A Disconnect on the page stays idle. A drop does not page hard:
          * listen, a few short pages, then sit until the headset connects in. */
         if ((r == RUN_PAUSED || paused) && ini.ok && !g_rest_resume) hold_add(ini.addr, 1);
+        if (g_rest_down || g_rest_going_down) {
+            rest_sleep_wait(&hci, &asess);
+            if (hb_stop_requested()) { rc = 0; break; }
+            continue;
+        }
         if (r == RUN_DROPPED) {
             g_want_until = 0;
             notify("HearBridge: connection lost\n%s",
@@ -4449,6 +4514,7 @@ int main(void)
                 int go;
                 if (hb_stop_requested()) break;
                 if (transport_dead(hci)) break;          /* reopened at the top */
+                if (g_rest_down || g_rest_going_down) break;
                 if (away_armed && !auto_ok) {
                     if (!g_case_on || now_ms() >= g_case_until) {
                         case_settle_clear();
@@ -4622,6 +4688,11 @@ int main(void)
         lw_end("leaving idle");
         if (!transport_dead(hci)) btlink_page_scan_hold(hci, 0);   /* put back once */
         if (hb_stop_requested()) { rc = 0; break; }
+        if (g_rest_down || g_rest_going_down) {
+            rest_sleep_wait(&hci, &asess);
+            if (hb_stop_requested()) { rc = 0; break; }
+            continue;
+        }
         (void)headset_ini_load(&ini);
         continue;
     }
