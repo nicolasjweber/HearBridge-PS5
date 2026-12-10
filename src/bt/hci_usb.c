@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,6 +120,26 @@ static struct usb_hci *g_open;
 /* Its node name, kept apart from g_open so other threads (the USB headphone
  * scan) can read it without touching a transport that may be freed. */
 static char g_open_node[32];
+static pthread_mutex_t g_open_node_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void open_node_set(const char *path)
+{
+    pthread_mutex_lock(&g_open_node_mu);
+    if (path && path[0])
+        snprintf(g_open_node, sizeof g_open_node, "%s", path);
+    else
+        g_open_node[0] = 0;
+    pthread_mutex_unlock(&g_open_node_mu);
+}
+
+static int open_node_matches(const char *path)
+{
+    int match;
+    pthread_mutex_lock(&g_open_node_mu);
+    match = (g_open_node[0] && path && !strcmp(path, g_open_node));
+    pthread_mutex_unlock(&g_open_node_mu);
+    return match;
+}
 
 /* ---- rings ------------------------------------------------------------ */
 
@@ -656,7 +677,7 @@ static void op_close(void *self)
     struct usb_fs_uninit un;
     int i;
     if (!u) return;
-    if (g_open == u) { g_open = NULL; g_open_node[0] = 0; }
+    if (g_open == u) { g_open = NULL; open_node_set(NULL); }
     /* Leaving the console chip: drop MediaTek scan-pause and clear the
      * chip ids so /api/status does not keep advertising the old controller
      * while a USB reopen is still trying. */
@@ -1034,7 +1055,7 @@ int hci_usb_open(hci_t *out)
             out->ctx = u;
             out->ops = &usb_ops;
             g_open = u;
-            snprintf(g_open_node, sizeof g_open_node, "%s", u->node);
+            open_node_set(u->node);
             if (!hooked) { atexit(release_at_exit); hooked = 1; }
             if (tries) log_line("hci_usb: controller free after %d retries", tries);
             return 1;
@@ -1309,18 +1330,25 @@ void hci_usb_audio_scan(int *sony, char *sony_name, int sony_cap,
     for (i = 0; i < n; i++) {
         uint8_t cfg[1024];        /* local: callers run on more than one thread */
         char id[128], prod[80];
+        struct usb_device_descriptor dd;
         struct usb_device_info di;
         int fd, vid = -1, pid = -1, nc, audio, is_esp, is_sony;
         if (is_root_hub(names[i])) continue;
+        if (is_internal_node(names[i])) continue;
         /* The Bluetooth controller in use is never headphones: do not open
          * it or send control requests next to its HCI traffic. */
-        if (g_open_node[0] && !strcmp(names[i], g_open_node)) continue;
+        if (open_node_matches(names[i])) continue;
         fd = open(names[i], O_RDONLY);
         if (fd < 0) fd = open(names[i], O_RDWR);
         if (fd < 0) continue;
         device_id(fd, id, sizeof id, &vid, &pid);
         if (is_usb_hub_fd(fd)) { close(fd); continue; }
         if (is_dualsense(vid, pid)) { close(fd); continue; }
+        memset(&dd, 0, sizeof dd);
+        if (ioctl(fd, USB_GET_DEVICE_DESC, &dd) == 0 && dd.bDeviceClass == 0xE0) {
+            close(fd);
+            continue;
+        }
         nc = read_config(fd, cfg, (int)sizeof cfg);
         is_esp = (vid == 0x303A);
         audio = (nc > 0 && cfg_has_audio(cfg, nc)) || is_esp;

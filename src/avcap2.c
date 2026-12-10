@@ -496,7 +496,7 @@ int avcap2_session_read_s16(avcap2_session *s, int16_t *out, int max_frames,
     }
     if ((unsigned)got == AVCAP2_EMPTY || (unsigned)got == AVCAP2_OVERRUN) {
         s->reads_empty++;
-        if (s->reads_empty <= 3 || (s->reads_empty % 200) == 0)
+        if (s->reads_empty <= 3 || (s->reads_empty % 5000) == 0)
             log_line("avcap2: Read empty/over #%llu rv=%#x",
                      (unsigned long long)s->reads_empty, (unsigned)got);
         return 0;

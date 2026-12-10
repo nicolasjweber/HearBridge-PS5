@@ -2166,7 +2166,7 @@ static void *usb_thread(void *arg)
     while (!g_game_quit && !hb_stop_requested()) {
         unsigned s = hci_usb_node_sig();
         long now = now_ms();
-        if (s != sig || now - last >= 15000) {
+        if (s != sig || now - last >= 60000) {
             sig = s;
             last = now;
             usb_audio_refresh(0);
@@ -2550,7 +2550,8 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     long xq_drops = 0;
     int lat_changed = 0;
     hb_latency lat;
-    int cs_want = -1, cs_no_xq = 0, switched = 0;
+    int cs_want = -1, cs_no_xq = 0, cs_force = 0, switched = 0;
+    long next_cap_ms = 0, cap_reopen_ms = 0;
     int vol_applied = 0, vol_auto = 0;   /* headset volume sent once on connect */
     unsigned char forget_addr[6];        /* RUN_FORGOT: delete after the clean disconnect */
     unsigned char switch_from[6];        /* RUN_SWITCH_IN: the headset we leave */
@@ -2862,6 +2863,8 @@ stream_setup:
     note_event("Playing on %s", ini->name[0] ? ini->name : "the headset");
 
     samples = 0;
+    next_cap_ms = 0;
+    cap_reopen_ms = 0;
     xq_bad_s = xq_low_s = 0;
     xq_drops = btlink_tx_dropped(link);
     t_start = t_stat = now_ms();
@@ -2877,7 +2880,7 @@ stream_setup:
         long now, ahead_ms;
 
         if (hb_stop_requested()) { rc = RUN_STOP; break; }
-        if (btlink_pump(link, 1) < 0 || !btlink_is_up(link)) {
+        if (btlink_pump(link, 0) < 0 || !btlink_is_up(link)) {
             /* 0x13 remote user: buds went in the case or were switched
              * off, a disconnect, not a reason to page. 0x08 supervision
              * timeout is the radio link lost (out of range, interference):
@@ -3103,6 +3106,7 @@ stream_setup:
             log_line("stream: codec %s picked on the page", hb_codec_key(req_codec));
             cs_want = req_codec;
             cs_no_xq = g_prefs.auto_no_xq;
+            cs_force = 0;
         }
         if (cs_want >= 0) {
             /* New codec = new AVDTP configuration. Done on the open link
@@ -3112,7 +3116,7 @@ stream_setup:
              * (no toast / no stream restart). */
             int resolved = cs_want == HB_CODEC_AUTO ? HB_CODEC_SBC : cs_want;
             want_codec = cs_want;
-            if (av.codec.codec == resolved) {
+            if (!cs_force && av.codec.codec == resolved) {
                 log_line("stream: codec %s already live, skip switch", hb_codec_key(cs_want));
                 cs_want = -1;
             } else {
@@ -3120,6 +3124,7 @@ stream_setup:
                 persist_gain_if_dirty();
                 ok = codec_switch_in_place(&av, link, cs_want, cs_no_xq);
                 cs_want = -1;
+                cs_force = 0;
                 if (ok) {
                     sbc_encoder_close(enc);
                     enc = NULL;
@@ -3173,16 +3178,40 @@ stream_setup:
         if (ahead_ms < -300) {           /* fell behind (stall): resync */
             t_start = now - samples * 1000L / scfg.sample_rate;
         }
+        if (next_cap_ms > 0) {
+            if (now < next_cap_ms && ahead_ms > 0) {
+                long wait = next_cap_ms - now;
+                if (wait > 3) wait = 3;
+                (void)btlink_pump(link, (int)wait);
+                continue;
+            }
+            next_cap_ms = 0;
+        }
 
-        nframes = avcap2_session_read_s16(cap, pcm, PCM_CAP_FRAMES, &peak);
+        nframes = cap ? avcap2_session_read_s16(cap, pcm, PCM_CAP_FRAMES, &peak) : -1;
         if (nframes > 0) {
             reads_ok++;
             if (peak > peak_seen) peak_seen = peak;
         } else {
-            /* No capture data: keep the clock running with silence, only
-             * once we are behind the audio clock. */
-            if (nframes == 0) reads_empty++;
-            if (ahead_ms > 0) { usleep(1000); continue; }
+            /* No capture data: back off briefly when ahead of the clock
+             * instead of polling at ~500 Hz; keep the clock fed with
+             * silence once due, and reopen capture if the session died. */
+            if (nframes == 0) {
+                reads_empty++;
+                if (ahead_ms > 0) { next_cap_ms = now + 3; continue; }
+            } else if (now >= cap_reopen_ms) {
+                avcap2_session *new_cap;
+                cap_reopen_ms = now + 2000;
+                log_line("avcap2: capture session stopped, reopening");
+                if (cap) { avcap2_session_close(cap); cap = NULL; }
+                new_cap = avcap2_session_open();
+                if (new_cap) {
+                    cap = new_cap;
+                    cap_reopen_ms = 0;
+                    next_cap_ms = 0;
+                    ctl_event_locked(&g_ctl, "Audio capture restarted");
+                }
+            }
             nframes = PCM_CAP_FRAMES / 4;      /* silence keeps the sink fed */
             fill_tone_s16(pcm, nframes, scfg.sample_rate, &tone_phase, 0.f);
         }
@@ -3394,6 +3423,7 @@ stream_setup:
                             fl_restarts++;
                             cs_want = av.codec.codec;     /* set up again in place on the next pass */
                             cs_no_xq = g_prefs.auto_no_xq;
+                            cs_force = 1;
                             log_line("stream: still %d drops/min 20 s later - setting the stream up again (%d of 2)",
                                      dpm, fl_restarts);
                             ctl_event_locked(&g_ctl, "Audio keeps dropping, restarting the stream");
