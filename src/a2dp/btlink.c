@@ -4,6 +4,7 @@
 #include "acl_pool.h"
 #include "avrcp.h"
 #include "hfp.h"
+#include "aap.h"
 #include "sdp_server.h"
 #include "hci_cmd.h"
 #include "log.h"
@@ -124,6 +125,9 @@ struct btlink {
     avrcp_state avrcp;
     hfp_state hfp;            /* HFP AG on inbound RFCOMM: battery only */
     unsigned hfp_scid;        /* RFCOMM channel the hfp state belongs to */
+    aap_state aap;            /* Apple Accessory Protocol on PSM 0x1001: AirPods battery */
+    unsigned aap_scid;        /* L2CAP channel the aap state belongs to */
+    int aap_tried;            /* one-shot btlink_aap_connect guard per ACL */
     int avlog_n;              /* AVRCP rx frames hex-logged in this window */
     long avlog_t;             /* start of that window */
     unsigned long avlog_skipped;
@@ -719,6 +723,7 @@ static const char *psm_name(unsigned psm)
     case BTLINK_PSM_AVCTP:    return "(AVRCP control)";
     case BTLINK_PSM_AVDTP:    return "(AVDTP)";
     case BTLINK_PSM_AVCTP_BR: return "(AVRCP browsing)";
+    case BTLINK_PSM_AAP:      return "(AAP, AirPods)";
     default:                  return "";
     }
 }
@@ -738,6 +743,9 @@ static void chan_check_open(btlink *l, chan *c)
             if (n > 0) (void)l2_send_raw(l, c->dcid, r, n);
             log_line("avrcp: control channel up (scid %#x), registered for "
                      "VOLUME_CHANGED", c->scid);
+        } else if (c->psm == BTLINK_PSM_AAP) {
+            l->aap_scid = c->scid;
+            aap_on_open(&l->aap, now_ms());
         }
     }
 }
@@ -814,7 +822,7 @@ static void on_signaling(btlink *l, const unsigned char *d, int len)
                 unsigned their_cid = le16(pl + 2);
                 if (psm == BTLINK_PSM_SDP || psm == BTLINK_PSM_AVDTP ||
                     psm == BTLINK_PSM_AVCTP || psm == BTLINK_PSM_AVCTP_BR ||
-                    psm == BTLINK_PSM_RFCOMM) {
+                    psm == BTLINK_PSM_RFCOMM || psm == BTLINK_PSM_AAP) {
                     chan *inc = chan_free_slot(l);
                     if (!inc) {
                         put16(out, 0);
@@ -1158,6 +1166,19 @@ static void hfp_log(const char *m)
     log_line("%s", m);
 }
 
+/* Apple Accessory Protocol over L2CAP PSM 0x1001: frames out on the AAP channel. */
+static void aap_tx(void *ud, const unsigned char *p, int n)
+{
+    btlink *l = ud;
+    chan *c = l->aap_scid ? chan_by_scid(l, l->aap_scid) : NULL;
+    if (c && c->st == CH_OPEN) (void)l2_send_raw(l, c->dcid, p, n);
+}
+
+static void aap_log(const char *m)
+{
+    log_line("%s", m);
+}
+
 static void on_frame(btlink *l, unsigned cid, const unsigned char *d, int len)
 {
     chan *c;
@@ -1187,6 +1208,11 @@ static void on_frame(btlink *l, unsigned cid, const unsigned char *d, int len)
             l->hfp_scid = c->scid;
         }
         hfp_input(&l->hfp, d, len);
+        return;
+    }
+    if (c->psm == BTLINK_PSM_AAP) {
+        l->aap_scid = c->scid;
+        aap_input(&l->aap, d, len);
         return;
     }
     if (c->inbound && !c->rx && l->in_rx && c->psm == l->in_rx_psm) {
@@ -1752,7 +1778,7 @@ static void chan_tick(btlink *l, chan *c, long now)
 
     if (c->st == CH_CONNECTING &&
         now - c->t_state > (c->conn_pending ? T_CHAN_PENDING :
-                            c->psm == BTLINK_PSM_AVDTP ? T_CHAN_CONNECT_AV : T_CHAN_CONNECT)) {
+                            (c->psm == BTLINK_PSM_AVDTP || c->psm == BTLINK_PSM_AAP) ? T_CHAN_CONNECT_AV : T_CHAN_CONNECT)) {
         log_line("l2cap: PSM %#x connect timeout", c->psm);
         chan_close_disc(l, c); /* P3: DISC if dcid known (pending path) */
     } else if (c->st == CH_CONFIG && c->cfg_deferred) {
@@ -1766,7 +1792,7 @@ static void chan_tick(btlink *l, chan *c, long now)
          * our config but never sends its own on this ACL, on every channel,
          * until the link is dropped. A fresh link configures at once. */
         if (c->cfg_ours_ok && !c->cfg_theirs_ok && !l->peer_cfg_seen && !mtk &&
-            !chan_is_avdtp_media(l, c)) {
+            !chan_is_avdtp_media(l, c) && c->psm != BTLINK_PSM_AAP) {
             l->peer_cfg_dead = 1;
             log_line("l2cap: peer never sent a CFG_REQ on this link - needs a fresh reconnect");
         }
@@ -1779,6 +1805,8 @@ static void chan_tick(btlink *l, chan *c, long now)
         c->rebind_at = now + T_REBIND_SETTLE;
         log_line("l2cap: no CFG_RSP for the media re-config (scid %#x) — taking it as done",
                  c->scid);
+    } else if (c->st == CH_OPEN && c->psm == BTLINK_PSM_AAP) {
+        aap_tick(&l->aap, now);
     } else if (c->st == CH_CONFIG && mtk && !c->cfg_ours_ok && c->cfg_theirs_ok &&
                !c->cfg_deferred && c->cfg_tries > 0) {
         /* It sent its CFG_REQ, so ours reached it: wait for the answer, never
@@ -1831,6 +1859,7 @@ btlink *btlink_create(hci_t hci, int acl_mtu, int acl_buffers)
     l->next_scid = 0x0040;
     avrcp_init(&l->avrcp, 64);
     hfp_init(&l->hfp, hfp_tx, l, hfp_log);
+    aap_init(&l->aap, aap_tx, l, aap_log);
     l->rssi = 127;
     l->lq = -1;
     return l;
@@ -1948,6 +1977,9 @@ static void link_reset(btlink *l)
     l->txq_n = l->txq_head = l->txq_media = 0;
     l->pool.outstanding = 0;
     l->acc_n = l->acc_got = 0;
+    aap_init(&l->aap, aap_tx, l, aap_log);
+    l->aap_scid = 0;
+    l->aap_tried = 0;
 }
 
 int btlink_adopt(btlink *l, unsigned handle, const unsigned char addr[6],
@@ -2857,6 +2889,61 @@ int btlink_hfp_battery(const btlink *l)
 int btlink_hfp_battery_chg(const btlink *l)
 {
     return l ? l->hfp.battery_chg : -1;
+}
+
+void btlink_aap_connect(btlink *l)
+{
+    chan *c;
+    unsigned char r[4];
+    int i;
+
+    if (!l || !btlink_is_up(l) || l->aap_tried) return;
+    l->aap_tried = 1;
+    for (i = 0; i < BTLINK_CHAN_MAX; i++)
+        if (l->ch[i].psm == BTLINK_PSM_AAP && l->ch[i].st != CH_CLOSED) return;
+    c = chan_free_slot(l);
+    if (!c) return;
+    memset(c, 0, sizeof *c);
+    c->psm = BTLINK_PSM_AAP;
+    c->inbound = 0;
+    c->scid = l->next_scid++;
+    if (l->next_scid < 0x0040) l->next_scid = 0x0040;
+    chan_set(c, CH_CONNECTING);
+    put16(r, BTLINK_PSM_AAP);
+    put16(r + 2, c->scid);
+    sig_send(l, L2SIG_CONN_REQ, next_sig_id(l), r, 4);
+    log_line("l2cap: opening PSM %#x (AAP, scid %#x)", BTLINK_PSM_AAP, c->scid);
+}
+
+int btlink_aap_battery(const btlink *l, int *left, int *left_chg,
+                       int *right, int *right_chg, int *kase, int *kase_chg)
+{
+    if (!l) {
+        if (left) *left = -1;
+        if (left_chg) *left_chg = -1;
+        if (right) *right = -1;
+        if (right_chg) *right_chg = -1;
+        if (kase) *kase = -1;
+        if (kase_chg) *kase_chg = -1;
+        return -1;
+    }
+    if (left) *left = l->aap.left.pct;
+    if (left_chg) *left_chg = l->aap.left.chg;
+    if (right) *right = l->aap.right.pct;
+    if (right_chg) *right_chg = l->aap.right.chg;
+    if (kase) *kase = l->aap.kase.pct;
+    if (kase_chg) *kase_chg = l->aap.kase.chg;
+    return l->aap.battery;
+}
+
+int btlink_aap_battery_chg(const btlink *l)
+{
+    return l ? l->aap.battery_chg : -1;
+}
+
+int btlink_aap_take_resync(btlink *l)
+{
+    return l ? aap_take_resync(&l->aap) : 0;
 }
 
 int btlink_avrcp_requery(btlink *l)

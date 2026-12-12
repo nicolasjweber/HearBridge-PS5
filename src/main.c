@@ -51,6 +51,7 @@
 #include "linkq.h"
 #include "alerts.h"
 #include "avrcp.h"
+#include "aap.h"
 #include "night.h"
 #include "linktune.h"
 #include "rest_sys.h"
@@ -2551,6 +2552,7 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     int lat_changed = 0;
     hb_latency lat;
     int cs_want = -1, cs_no_xq = 0, switched = 0;
+    long aap_resync_at = 0, aap_resync_last = -100000;
     int vol_applied = 0, vol_auto = 0;   /* headset volume sent once on connect */
     unsigned char forget_addr[6];        /* RUN_FORGOT: delete after the clean disconnect */
     unsigned char switch_from[6];        /* RUN_SWITCH_IN: the headset we leave */
@@ -2832,6 +2834,8 @@ stream_setup:
                 log_line("avrcp: control channel open failed (software gain only)");
         }
     }
+    if (aap_name_hint(ini->name))
+        btlink_aap_connect(link);
 
     hb_eq_init(&eq);
     hb_night_init(&night, scfg.sample_rate);
@@ -2862,6 +2866,7 @@ stream_setup:
     note_event("Playing on %s", ini->name[0] ? ini->name : "the headset");
 
     samples = 0;
+    aap_resync_at = 0;
     xq_bad_s = xq_low_s = 0;
     xq_drops = btlink_tx_dropped(link);
     t_start = t_stat = now_ms();
@@ -3101,6 +3106,7 @@ stream_setup:
         }
         if (req_codec >= 0) {
             log_line("stream: codec %s picked on the page", hb_codec_key(req_codec));
+            aap_resync_at = 0;
             cs_want = req_codec;
             cs_no_xq = g_prefs.auto_no_xq;
         }
@@ -3132,6 +3138,32 @@ stream_setup:
                 rc = RUN_SWITCH;
                 break;
             }
+        }
+        if (btlink_aap_take_resync(link)) {
+            if (av.codec.codec == HB_CODEC_SBC_XQ && !aap_resync_at &&
+                now_ms() - aap_resync_last >= 10000) {
+                aap_resync_at = now_ms() + 1000;
+                log_line("aap: scheduling in-place SBC-XQ stream resync in 1000 ms");
+            }
+        }
+        if (aap_resync_at && cs_want < 0 && now_ms() >= aap_resync_at) {
+            int ok;
+            aap_resync_at = 0;
+            aap_resync_last = now_ms();
+            log_line("aap: restarting SBC-XQ stream in place to resync both earbuds");
+            persist_gain_if_dirty();
+            ok = codec_switch_in_place(&av, link, av.codec.codec, g_prefs.auto_no_xq);
+            if (ok) {
+                sbc_encoder_close(enc);
+                enc = NULL;
+                switched = 1;
+                goto stream_setup;
+            }
+            note_event("Lost the headset while resyncing audio, reconnecting");
+            memset(&g_pending, 0, sizeof g_pending);
+            g_pending.kind = CMD_RECONNECT;
+            rc = RUN_SWITCH;
+            break;
         }
         if (g_switch_req) {
             int bi = paired_find(g_paired, g_npaired, g_switch_addr);
@@ -3226,6 +3258,7 @@ stream_setup:
                      reads_ok, reads_empty, (double)peak_seen, out_peak / 1000.0,
                      gain_milli / 1000.0, hs_vol, btlink_tx_backlog(link),
                      sbc_encoder_bitpool(enc), pk.per_pkt, pk.mtu, pk.fsz, btlink_tx_dropped(link));
+            int try_aap = 0, batt_warn = 0, batt_l = -1, batt_r = -1;
             CTL_LOCK(&g_ctl);
             g_ctl.pkts = pk.pkts;
             g_ctl.frames = pk.frames;
@@ -3249,11 +3282,21 @@ stream_setup:
             {
                 /* Headset extras for the page: battery, link meter. */
                 int rssi, lqv, dpm = hb_linkq_drops_per_min(&lq, btlink_tx_dropped(link), now);
+                int aap_pct, aap_chg;
                 btlink_link_quality(link, &rssi, &lqv);
                 g_ctl.battery = btlink_avrcp_battery(link);
                 g_ctl.batt_pct = btlink_hfp_battery(link);
                 g_ctl.batt_src = btlink_hfp_battery_src(link);
                 g_ctl.batt_chg = btlink_hfp_battery_chg(link);
+                aap_pct = btlink_aap_battery(link, &g_ctl.batt_l, &g_ctl.batt_l_chg,
+                                             &g_ctl.batt_r, &g_ctl.batt_r_chg,
+                                             &g_ctl.batt_case, &g_ctl.batt_case_chg);
+                aap_chg = btlink_aap_battery_chg(link);
+                if (aap_pct >= 0) {
+                    g_ctl.batt_pct = aap_pct;
+                    g_ctl.batt_src = 3;
+                    g_ctl.batt_chg = aap_chg;
+                }
                 {
                     /* Volume fallback: while the page is open (it polls
                      * /api/status) and the headset has sent no volume report
@@ -3278,24 +3321,42 @@ stream_setup:
                              refused ? ", headset refused volume registration" : "");
                 }
                 {
-                    /* Nothing from HFP or AVRCP a few seconds into the stream:
-                     * the page says the headset does not show it. */
+                    /* Nothing from HFP, AVRCP, or AAP a few seconds into the stream:
+                     * try AAP once for renamed AirPods, then mark not shown. */
                     static const btlink *batt_link;
                     static long batt_since;
                     if (batt_link != link) { batt_link = link; batt_since = now; }
+                    if (g_ctl.batt_pct < 0 && g_ctl.battery < 0 && now - batt_since >= 2000)
+                        try_aap = 1;
                     g_ctl.batt_none = g_ctl.batt_pct < 0 && g_ctl.battery < 0 &&
                                       now - batt_since > HB_BATT_WAIT_MS;
                 }
                 {
-                    int b = g_ctl.battery,
-                        warn = hb_batt_alert_step(&balert, g_ctl.batt_pct >= 0 ? g_ctl.batt_pct : avrcp_battery_level(b),
-                                                  b == AVRCP_BATT_EXTERNAL || b == AVRCP_BATT_FULL);
+                    int b = g_ctl.battery, lvl = g_ctl.batt_pct, chg = g_ctl.batt_chg > 0;
+                    if (g_ctl.batt_src == 3 && g_ctl.batt_l >= 0 && g_ctl.batt_r >= 0) {
+                        /* If one AirPod is charging in the case and the other is in use,
+                         * only alert on the discharging bud. */
+                        if (g_ctl.batt_l_chg > 0 && g_ctl.batt_r_chg <= 0) {
+                            lvl = g_ctl.batt_r;
+                            chg = 0;
+                        } else if (g_ctl.batt_r_chg > 0 && g_ctl.batt_l_chg <= 0) {
+                            lvl = g_ctl.batt_l;
+                            chg = 0;
+                        }
+                    }
+                    int warn = hb_batt_alert_step(&balert, lvl >= 0 ? lvl : avrcp_battery_level(b),
+                                                  chg || b == AVRCP_BATT_EXTERNAL || b == AVRCP_BATT_FULL);
                     if (warn) {
                         char evl[HB_EVENT_LEN];
                         g_ctl.batt_alert = warn;
                         g_ctl.batt_alert_seq++;
                         snprintf(evl, sizeof evl, "Headset battery at %d%%", warn);
                         ctl_event_locked(&g_ctl, evl);
+                        batt_warn = warn;
+                        if (g_ctl.batt_src == 3 && g_ctl.batt_l >= 0 && g_ctl.batt_r >= 0) {
+                            batt_l = g_ctl.batt_l;
+                            batt_r = g_ctl.batt_r;
+                        }
                     }
                 }
                 g_ctl.link_rssi = rssi;
@@ -3436,6 +3497,15 @@ stream_setup:
                 }
             }
             CTL_UNLOCK(&g_ctl);
+            if (try_aap) btlink_aap_connect(link);
+            if (batt_warn) {
+                const char *dev = ini->name[0] ? ini->name : "headphones";
+                log_line("battery: low battery warning (%d%%)", batt_warn);
+                if (batt_l >= 0 && batt_r >= 0)
+                    notify("HearBridge: battery low (%d%%)\n%s (L %d%% / R %d%%)", batt_warn, dev, batt_l, batt_r);
+                else
+                    notify("HearBridge: battery low (%d%%)\n%s", batt_warn, dev);
+            }
             if (hs_dirty) {
                 hs_dirty = 0;
                 prefs_save();

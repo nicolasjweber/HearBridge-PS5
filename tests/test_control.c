@@ -239,6 +239,11 @@ int main(int argc, char **argv)
     CHECK(c.auto_connect == 1, "autoconnect: back on");
     post(&c, "/api/autoconnect");
     CHECK(!strncmp(out, "HTTP/1.1 400", 12), "autoconnect: missing on= -> 400");
+    c.batt_pct = 72; c.batt_src = 3; c.batt_chg = 0;
+    c.batt_l = 85; c.batt_l_chg = 0; c.batt_r = 72; c.batt_r_chg = 0; c.batt_case = 60; c.batt_case_chg = 1;
+    CHECK(get(&c, "/api/status") > 0 && strstr(out, "\"src\":\"aap\"") &&
+          strstr(out, "\"left\":85,\"left_chg\":0,\"right\":72,\"right_chg\":0,\"case\":60,\"case_chg\":1"),
+          "battery: AirPods AAP per-component fields in /api/status");
     post(&c, "/api/latency?ms=300");
     CHECK(c.latency_ms == 300, "latency: 300 ms by hand is kept");
     post(&c, "/api/latency?ms=99999");

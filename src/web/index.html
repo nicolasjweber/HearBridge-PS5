@@ -257,6 +257,9 @@ background:linear-gradient(90deg,transparent calc(25% - 1px),var(--deck) calc(25
 .bat i{position:absolute;left:1px;top:1px;bottom:1px;background:var(--lime)}
 .bat.low i{background:var(--warn)}.bat.crit i{background:var(--bad)}.bat.chg i{background:var(--cyan)}
 .bat.chg:before{content:"";position:absolute;left:50%;top:50%;width:.22rem;height:.55rem;margin:-.28rem 0 0 -.2rem;background:var(--void);clip-path:polygon(35% 0,100% 0,65% 45%,100% 45%,0 100%,40% 55%,0 55%);z-index:1}
+.batparts{flex-wrap:wrap;gap:.5rem .8rem}.batc{display:inline-flex;align-items:center;gap:.3rem;white-space:nowrap}
+.v2 #hspanel .hsi .batt.batpods{font-size:.76em;gap:.2rem}
+.v2 #hspanel .hsi .batt.batpods .bat{width:1.35rem;height:.72rem;margin-inline-end:.12rem}
 .bst.low{color:var(--warn)}.bst.critical{color:var(--bad)}.bnone{color:var(--ink2);font-size:.85em}
 .lq{display:inline-flex;align-items:center;gap:var(--s2)}.lq .bars{height:1.05rem}
 .lq small{font-size:.74rem;font-weight:700;color:var(--ink2)}
@@ -1877,13 +1880,22 @@ setHtml('codecno',ap&&cn?ap+' · '+cn:ap||cn)
 drawEq();drawLat()}
 /* battery, link meter, running game, latency mode */
 var hsMoves=-1,hsT2=0,BATK={ok:'batOk',low:'batLow',critical:'batCritical',charging:'batCharging',full:'batFull'};
-function drawExtras(){var b=S.battery||{},l=S.link||{},g=S.game||{},L=S.lat_extra||{},bh='-',nm=S.night||{};
-/* a real percent (HFP) gets the gauge; AVRCP alone only says a state */
-if(b.pct>=0){var c=b.status=='charging'?' chg':b.pct<=10?' crit':b.pct<=20?' low':'';
-bh='<span class="batt"><span class="bat'+c+'"><i style="width:calc('+b.pct+'% - 2px)"></i></span>'+b.pct+'%'+(b.status=='charging'?' '+esc(t('batCharging')):'')+'</span>'}
-else if(b.status)bh='<span class="batt bst '+esc(b.status)+'">'+esc(t(BATK[b.status]))+'</span>';
+function drawExtras(){var b=S.battery||{},l=S.link||{},g=S.game||{},L=S.lat_extra||{},bh='-',bm=null,nm=S.night||{};
+function batGauge(pct,chg){var c=chg?' chg':pct<=10?' crit':pct<=20?' low':'';return '<span class="bat'+c+'"><i style="width:calc('+pct+'% - 2px)"></i></span>'}
+var hasPods=(b.left>=0||b.right>=0||b.case>=0);
+if(hasPods){
+var parts=[],mparts=[];
+if(b.left>=0){parts.push('<span class="batc">'+batGauge(b.left,b.left_chg>0)+'L '+b.left+'%</span>');mparts.push('L '+b.left+'%')}
+if(b.right>=0){parts.push('<span class="batc">'+batGauge(b.right,b.right_chg>0)+'R '+b.right+'%</span>');mparts.push('R '+b.right+'%')}
+if(b.case>=0){parts.push('<span class="batc">'+batGauge(b.case,b.case_chg>0)+esc(t('batCase'))+' '+b.case+'%</span>');if(!mparts.length)mparts.push(esc(t('batCase'))+' '+b.case+'%')}
+bh='<span class="batt batparts">'+parts.join('')+'</span>';
+var sp=b.pct>=0?b.pct:(b.left>=0?b.left:b.right>=0?b.right:b.case);
+bm='<span class="batt'+(mparts.length>1?' batpods':'')+'">'+batGauge(sp,b.status=='charging')+'<span>'+mparts.join(' · ')+'</span></span>';
+}else if(b.pct>=0){
+bh='<span class="batt">'+batGauge(b.pct,b.status=='charging')+b.pct+'%'+(b.status=='charging'?' '+esc(t('batCharging')):'')+'</span>';
+}else if(b.status)bh='<span class="batt bst '+esc(b.status)+'">'+esc(t(BATK[b.status]))+'</span>';
 else if(b.none&&S.connected)bh='<span class="batt bnone">'+esc(t('batNone'))+'</span>';
-setHtml('batv',bh);setHtml('batm',S.connected?bh:'-');
+setHtml('batv',bh);setHtml('batm',S.connected?(bm||bh):'-');
 var lh='-',lm='-';if(l.score>=0){var n=l.score>=80?4:l.score>=55?3:l.score>=30?2:1,bb='<span class="bars b'+n+'">';for(var i=1;i<=4;i++)bb+='<i'+(i<=n?' class="on"':'')+'></i>';bb+='</span>';
 lh='<span class="lq">'+bb+l.score+'%<small>'+(l.lq>=0||l.rssi?'RSSI '+l.rssi+' · ':'')+esc(t('drops').replace('%s',l.drops_min|0))+'</small></span>';
 lm='<span class="lq">'+bb+t(['','sigWeak','sigFair','sigGood','sigGreat'][n])+'</span>'}
