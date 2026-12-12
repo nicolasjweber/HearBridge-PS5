@@ -44,3 +44,30 @@ int hb_cs_next(hb_cswitch *c, int ok, int link_up)
         return c->step;
     }
 }
+
+static int ci_has(const char *hay, const char *needle)
+{
+    size_t i, nlen;
+    if (!hay || !needle) return 0;
+    nlen = strlen(needle);
+    if (!nlen) return 1;
+    for (; *hay; hay++) {
+        for (i = 0; i < nlen; i++) {
+            char a = hay[i], b = needle[i];
+            if (!a) return 0;
+            if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
+            if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
+            if (a != b) break;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+int hb_cs_xq_warmup_needed(int want_codec, const char *name)
+{
+    if (want_codec != HB_CODEC_SBC_XQ || !name || !name[0]) return 0;
+    return ci_has(name, "airpods") ||
+           ci_has(name, "beats") ||
+           ci_has(name, "powerbeats");
+}
