@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Fork notice:** This is a fork of [X-F1REBALL-X/HearBridge-PS5](https://github.com/X-F1REBALL-X/HearBridge-PS5) focused on **better Apple AirPods support** (per-earbud/case battery reporting via AAP, SBC-XQ warm-up, continuous idle auto-reconnect on external USB Bluetooth adapters, and additional Rest Mode / stability fixes). Broadly useful improvements are submitted back upstream via pull requests; the combined build is maintained on the `test/all-features` branch.
+
 <div align="center">
 
 <img src="docs/img/banner.png" alt="HearBridge PS5">
