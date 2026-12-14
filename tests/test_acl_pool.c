@@ -104,5 +104,31 @@ int main(void)
         if (p.outstanding != 0) { printf("FAIL real completions not freed (%d)\n", p.outstanding); fails++; }
         else printf("ok   real completions always free credits\n");
     }
+    /* Exclusive adapter (dedicated USB dongle): normal bursts up to 350 ms do not inject fake credits. */
+    {
+        acl_pool p; memset(&p, 0, sizeof p); p.limit = 6; p.exclusive = 1;
+        long t;
+        acl_pool_sent(&p, 0);
+        acl_pool_credit(&p, 1, 1, 2);
+        if (acl_pool_idle_limit(&p) != FB_IDLE_SEEN_MS) {
+            printf("FAIL exclusive idle limit %ld != %d\n", acl_pool_idle_limit(&p), FB_IDLE_SEEN_MS);
+            fails++;
+        }
+        for (t = 0; t < 6; t++) acl_pool_sent(&p, 10);
+        for (t = 10; t <= 360; t += 10) acl_pool_fallback(&p, t);
+        if (p.cred_fb != 0 || p.outstanding != 6) {
+            printf("FAIL exclusive adapter fired early fallback (fb=%lu out=%d)\n", p.cred_fb, p.outstanding);
+            fails++;
+        } else {
+            printf("ok   exclusive adapter holds off fake credits during 350 ms RF burst\n");
+        }
+        for (t = 410; t <= 600; t += 10) acl_pool_fallback(&p, t);
+        if (p.cred_fb == 0 || p.outstanding >= 6) {
+            printf("FAIL exclusive adapter never fell back after 400 ms\n");
+            fails++;
+        } else {
+            printf("ok   exclusive adapter still recovers after 400 ms stall\n");
+        }
+    }
     return fails ? 1 : 0;
 }

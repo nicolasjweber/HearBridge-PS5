@@ -21,6 +21,11 @@ int main(void)
     CHECK(hb_linkq_rssi_score(0) == 100 && hb_linkq_rssi_score(-5) == 80 && hb_linkq_rssi_score(-20) == 20,
           "rssi: golden range relative values");
     CHECK(hb_linkq_rssi_score(-50) == 100 && hb_linkq_rssi_score(-90) == 0, "rssi: absolute dBm values");
+    CHECK(hb_linkq_rssi_score_dbm(-18) == 100 && hb_linkq_rssi_score_dbm(-19) == 100 &&
+          hb_linkq_rssi_score_dbm(-25) == 100 && hb_linkq_rssi_score_dbm(-70) == 50 &&
+          hb_linkq_rssi_score_dbm(-90) == 0, "rssi dBm mode: no cliff at -20 dBm");
+    CHECK(hb_linkq_score_mode(-19, 1, 0, 0, 0, 10) == 100,
+          "score dBm mode: -19 dBm with 0/255 LQ reports 100%");
     CHECK(hb_linkq_score(0, 255, 0, 0, 10) == 100, "score: perfect link");
     CHECK(hb_linkq_score(-1, 0, 0, 0, 10) == 96,
           "score: a 0/255 adapter link quality is ignored when RSSI is good");

@@ -193,6 +193,8 @@ long     btlink_ms_since_credit(const btlink *l);
 int      btlink_media_cap(const btlink *l);
 void     btlink_set_media_cap(btlink *l, int n);
 void     btlink_set_media_pace(btlink *l, long ms_per_packet);
+void     btlink_set_media_pace_us(btlink *l, long us_per_packet);
+void     btlink_set_exclusive(btlink *l, int exclusive);
 void     btlink_tx_counters(const btlink *l, unsigned long *sent, unsigned long *credits,
                             int *limit);
 int      btlink_tx_backlog(const btlink *l);

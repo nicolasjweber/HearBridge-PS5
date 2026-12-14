@@ -22,5 +22,9 @@ struct hb_eq_s;
  * samples = frames * 2): pcm -> EQ -> gain -> limiter (no EQ preamp).
  * eq NULL or off: exactly gain_apply_soft(). */
 int  gain_apply_soft_eq(int16_t *pcm, int samples, int gain_milli, void *eq);
+/* Float32 input [-1, 1] -> EQ -> gain -> limiter -> rounded int16 output.
+ * Avoids double int16 quantization of quiet captures. */
+int  gain_apply_soft_eq_f32(const float *in, int16_t *out, int samples,
+                            int gain_milli, void *eq);
 
 #endif

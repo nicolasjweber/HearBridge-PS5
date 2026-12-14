@@ -42,9 +42,16 @@ int hb_linkq_rssi_score(int rssi)
     return clampi(100 + rssi * 4, 0, 100);  /* -5 = 80, -10 = 60, -20 = 20 */
 }
 
-int hb_linkq_score(int rssi, int lq, int dpm, int backlog, int cap)
+int hb_linkq_rssi_score_dbm(int rssi)
 {
-    int rs = hb_linkq_rssi_score(rssi), radio = -1, s, pen = 0;
+    if (rssi == HB_RSSI_UNKNOWN || rssi > 20) return -1;
+    return clampi((rssi + 90) * 100 / 40, 0, 100);
+}
+
+int hb_linkq_score_mode(int rssi, int rssi_is_dbm, int lq, int dpm, int backlog, int cap)
+{
+    int rs = rssi_is_dbm ? hb_linkq_rssi_score_dbm(rssi) : hb_linkq_rssi_score(rssi);
+    int radio = -1, s, pen = 0;
     /* Some adapters (cheap Realtek USB sticks, for one) answer Read Link
      * Quality with 0/255 on a perfectly good link. Treat 0 as "not
      * reported" instead of halving an otherwise good RSSI score. */
@@ -61,6 +68,11 @@ int hb_linkq_score(int rssi, int lq, int dpm, int backlog, int cap)
     }
     s = radio - pen;
     return clampi(s, 0, 100);
+}
+
+int hb_linkq_score(int rssi, int lq, int dpm, int backlog, int cap)
+{
+    return hb_linkq_score_mode(rssi, 0, lq, dpm, backlog, cap);
 }
 
 int hb_linkq_bars(int score)

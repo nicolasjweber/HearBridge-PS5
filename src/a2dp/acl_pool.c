@@ -22,6 +22,7 @@ long acl_pool_idle_limit(const acl_pool *p)
 {
     long lim;
     if (!p->cred_evt) return FB_IDLE_MS;
+    if (p->exclusive) return FB_IDLE_SEEN_MS;
     lim = p->gap_avg * 2 + 30;
     if (lim < FB_IDLE_MIN_MS) lim = FB_IDLE_MIN_MS;
     if (lim > FB_IDLE_SEEN_MS) lim = FB_IDLE_SEEN_MS;
@@ -64,6 +65,28 @@ long acl_pace_next(long *clock, long dur_ms, long now)
     due = *clock;
     *clock += dur_ms > 0 ? dur_ms : 0;
     return due;
+}
+
+long acl_pace_next_us(long *clock_us, long dur_us, long now_ms)
+{
+    long now_us = now_ms * 1000L;
+    long min_us = now_us - PACE_CATCHUP_MS * 1000L;
+    long due_us;
+    if (*clock_us < min_us) *clock_us = min_us;
+    due_us = *clock_us;
+    *clock_us += dur_us > 0 ? dur_us : 0;
+    return due_us / 1000L;
+}
+
+long acl_pace_due_us(long *clock_us, long dur_us, long now_ms, int backlog)
+{
+    if (backlog > PACE_TARGET_PKTS) {
+        long now_us = now_ms * 1000L;
+        if (*clock_us < now_us) *clock_us = now_us;
+        *clock_us += dur_us > 0 ? dur_us : 0;
+        return now_ms;
+    }
+    return acl_pace_next_us(clock_us, dur_us, now_ms);
 }
 
 int acl_pool_disconnected(acl_pool *p, long now)

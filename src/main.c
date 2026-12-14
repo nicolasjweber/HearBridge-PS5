@@ -1637,39 +1637,6 @@ static int discover_and_select(a2dp_session *asess, hci_t hci, headset_ini *ini,
     return 0;
 }
 
-/* Soft ~440 Hz triangle (no libm) into interleaved stereo s16; amp=0 → silence. */
-static void fill_tone_s16(int16_t *out, int frames, int sample_rate,
-                          double *phase, float amp)
-{
-    int i;
-    /* phase in [0,1); step ≈ 440/sample_rate */
-    double step = 440.0 / (double)(sample_rate > 0 ? sample_rate : 48000);
-    int16_t s;
-
-    if (amp < 0.f) amp = 0.f;
-    if (amp > 0.4f) amp = 0.4f;
-    for (i = 0; i < frames; i++) {
-        float v = 0.f;
-        if (amp > 0.f) {
-            /* triangle: 0..0.5 → -1..+1, 0.5..1 → +1..-1 */
-            double ph = *phase;
-            float tri = ph < 0.5 ? (float)(ph * 4.0 - 1.0)
-                                 : (float)(3.0 - ph * 4.0);
-            v = tri * amp;
-        }
-        {
-            int sample = (int)(v * 32767.f);
-            if (sample > 32767) sample = 32767;
-            if (sample < -32768) sample = -32768;
-            s = (int16_t)sample;
-        }
-        out[i * 2] = s;
-        out[i * 2 + 1] = s;
-        *phase += step;
-        if (*phase >= 1.0) *phase -= 1.0;
-    }
-}
-
 /* sin(2*pi*x) for x in [0,1) without libm (odd polynomial, |err| < 1e-6). */
 static double sin_turns(double x)
 {
@@ -2397,6 +2364,8 @@ typedef struct {
     long last_ok_ms;     /* last media packet the radio took (silence watchdog, #40) */
     int fails;           /* media sends failed in a row */
     int wd_rebinds;      /* watchdog SUSPEND+START tries since the last good packet */
+    unsigned long tune_sent, tune_cred;
+    long tune_drop, tune_t;
 } packer;
 
 /* As many whole frames as the media MTU holds (RTP 12 + SBC header 1;
@@ -2419,7 +2388,7 @@ static void packer_size(packer *p)
     p->per_pkt = packer_fit(p);
     if (p->tune.max_pp > 0 && p->per_pkt > p->tune.max_pp) p->per_pkt = p->tune.max_pp;
     if (p->link && p->rate_hz > 0)
-        btlink_set_media_pace(p->link, (long)p->per_pkt * p->samples_per * 1000L / p->rate_hz);
+        btlink_set_media_pace_us(p->link, (long)p->per_pkt * p->samples_per * 1000000L / p->rate_hz);
 }
 
 static void packer_flush(packer *p)
@@ -2458,26 +2427,25 @@ static void packer_flush(packer *p)
  * headset or speaker. */
 static void tune_link(packer *p, long now)
 {
-    static unsigned long l_sent, l_cred;
-    static long l_drop, l_t;
     unsigned long sent = 0, cred = 0;
     long drops = btlink_tx_dropped(p->link), dt;
     int limit = 0, pkt_ms, cap, act;
-    double need_pps, cred_pps;
+    double need_pps, cred_pps, pkt_ms_f;
     hb_tune_in in;
 
     btlink_tx_counters(p->link, &sent, &cred, &limit);
-    if (!l_t || sent < l_sent) {                  /* new link */
-        l_sent = sent; l_cred = cred; l_drop = drops; l_t = now;
+    if (!p->tune_t || sent < p->tune_sent) {     /* new link */
+        p->tune_sent = sent; p->tune_cred = cred; p->tune_drop = drops; p->tune_t = now;
         hb_tune_init(&p->tune);
         return;
     }
-    dt = now - l_t;
+    dt = now - p->tune_t;
     if (dt < 900) return;
-    pkt_ms = p->rate_hz > 0 ? p->per_pkt * p->samples_per * 1000 / p->rate_hz : 25;
-    if (pkt_ms < 1) pkt_ms = 1;
-    need_pps = 1000.0 / pkt_ms;
-    cred_pps = (double)(cred - l_cred) * 1000.0 / (double)dt;
+    pkt_ms_f = p->rate_hz > 0 ? (double)p->per_pkt * p->samples_per * 1000.0 / (double)p->rate_hz : 25.0;
+    if (pkt_ms_f < 1.0) pkt_ms_f = 1.0;
+    pkt_ms = (int)(pkt_ms_f + 0.5);
+    need_pps = 1000.0 / pkt_ms_f;
+    cred_pps = (double)(cred - p->tune_cred) * 1000.0 / (double)dt;
 
     /* Queue: about queue_ms of audio (low latency ~200 ms, stable ~1 s),
      * whatever the packet size. */
@@ -2495,7 +2463,7 @@ static void tune_link(packer *p, long now)
     in.fit_pp = packer_fit(p);
     in.cred_pps = cred_pps;
     in.need_pps = need_pps;
-    in.new_drops = drops > l_drop ? (int)(drops - l_drop) : 0;
+    in.new_drops = drops > p->tune_drop ? (int)(drops - p->tune_drop) : 0;
     in.backlog = btlink_tx_backlog(p->link);
     in.cap = btlink_media_cap(p->link);
     act = hb_tune_step(&p->tune, &in);
@@ -2503,23 +2471,29 @@ static void tune_link(packer *p, long now)
         int old = sbc_encoder_bitpool(p->enc);
         hb_rate_hold_floor(&p->rate, now, p->tune.freeze_until);
         if (p->rate.cur != old) {
-            sbc_encoder_set_bitpool(p->enc, p->rate.cur);
-            packer_size(p);
+            /* Flush any buffered old-bitpool frames before switching frame
+             * length, so one RTP packet never mixes two bitpools. */
+            packer_flush(p);
+            if (sbc_encoder_bitpool(p->enc) != p->rate.cur) {
+                sbc_encoder_set_bitpool(p->enc, p->rate.cur);
+                packer_size(p);
+            }
         }
         log_line("tune: %s for %d s (%ld dropped, backlog %d/%d, %.0f credits/s for %.0f packets/s, bitpool %d -> %d)",
-                 hb_tune_name(act), HB_TUNE_FREEZE_MS / 1000, drops - l_drop, in.backlog, in.cap,
+                 hb_tune_name(act), HB_TUNE_FREEZE_MS / 1000, drops - p->tune_drop, in.backlog, in.cap,
                  cred_pps, need_pps, old, p->rate.cur);
     } else if (act != HB_TUNE_KEEP) {
         int old_pp = p->per_pkt;
         packer_size(p);
+        if (p->nframes >= p->per_pkt) packer_flush(p);
         log_line("tune: %s, %.0f credits/s for %.0f packets/s, %ld dropped, backlog %d: %d -> %d frames/packet (fit %d)",
-                 hb_tune_name(act), cred_pps, need_pps, drops - l_drop, in.backlog, old_pp, p->per_pkt, in.fit_pp);
+                 hb_tune_name(act), cred_pps, need_pps, drops - p->tune_drop, in.backlog, old_pp, p->per_pkt, in.fit_pp);
     }
     /* Bitpool: only step up while the link returns credits with headroom. */
     /* (Paced packets waiting for their due time are not a backlog.) */
     if (cred_pps < need_pps * 1.15 && btlink_tx_backlog(p->link) > HB_RATE_SLACK)
         hb_rate_not_calm(&p->rate, now);
-    l_sent = sent; l_cred = cred; l_drop = drops; l_t = now;
+    p->tune_sent = sent; p->tune_cred = cred; p->tune_drop = drops; p->tune_t = now;
 }
 
 /* Encode pcm[frames] and send full packets. Returns 0 on encode error. */
@@ -2569,9 +2543,10 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     packer pk;
     unsigned av_psm = 0, mtu;
     int16_t pcm[PCM_CAP_FRAMES * 2];
+    float fpcm[PCM_CAP_FRAMES * 2];
     int rc = RUN_FAIL, r = 0;
     long t_start, t_stat, samples = 0, reads_ok = 0, reads_empty = 0;
-    double tone_phase = 0.0, sine_phase = 0.0;
+    double sine_phase = 0.0;
     float peak_seen = 0.f;
     int tone = 0, tone_file = 0, gain_milli = 1000, out_peak = 0, gain_pct, muted;
     hb_night night;
@@ -2591,6 +2566,7 @@ static int run_session(a2dp_session *asess, hci_t hci, headset_ini *ini)
     unsigned char forget_addr[6];        /* RUN_FORGOT: delete after the clean disconnect */
     unsigned char switch_from[6];        /* RUN_SWITCH_IN: the headset we leave */
     hb_linkq lq;                         /* drops per minute for the link meter */
+    int rssi_dbm = 0;
     hb_lat_backoff bo;                   /* low buffer target: step back on drops */
     hb_lat_auto la;                      /* adaptive latency (Auto): lowest drop-free buffer */
     int la_on = 0;
@@ -2835,6 +2811,7 @@ stream_setup:
     hb_lat_auto_init(&la, g_prefs_have ? g_prefs.lat_learned : 0);
     la_drops = btlink_tx_dropped(link);
     CTL_LOCK(&g_ctl);
+    rssi_dbm = g_ctl.chip_family == HB_BT_FAMILY_REALTEK;
     la_on = g_ctl.latency_auto;
     pk.queue_ms = la_on ? la.cur_ms : hb_latency_clamp(g_ctl.latency_ms);
     g_ctl.lat_auto_ms = la_on ? la.cur_ms : 0;
@@ -2843,10 +2820,11 @@ stream_setup:
     if (la_on)
         log_line("latency: auto, starting at %d ms (%s)", la.cur_ms,
                  g_prefs_have && g_prefs.lat_learned ? "learned for this headset" : "default");
+    btlink_set_exclusive(link, hci_usb_is_external());
     packer_size(&pk);
     {
         /* Media queue from the first packet (tune_link() keeps it in step). */
-        int pkt_ms = pk.per_pkt * pk.samples_per * 1000 / pk.rate_hz;
+        int pkt_ms = (int)(((long)pk.per_pkt * pk.samples_per * 1000L + pk.rate_hz / 2) / pk.rate_hz);
         btlink_set_media_cap(link, hb_media_queue_cap(pkt_ms, pk.queue_ms));
         log_line("stream: latency target %d ms, media queue %d packets (~%d ms)",
                  pk.queue_ms, btlink_media_cap(link), btlink_media_cap(link) * pkt_ms);
@@ -3151,7 +3129,8 @@ stream_setup:
                 int pkt_ms;
                 lat_changed = 0;
                 packer_size(&pk);
-                pkt_ms = pk.per_pkt * pk.samples_per * 1000 / pk.rate_hz;
+                if (pk.nframes >= pk.per_pkt) packer_flush(&pk);
+                pkt_ms = (int)(((long)pk.per_pkt * pk.samples_per * 1000L + pk.rate_hz / 2) / pk.rate_hz);
                 btlink_set_media_cap(link, hb_media_queue_cap(pkt_ms, pk.queue_ms));
                 log_line("stream: latency target %d ms — %d frames/packet, media queue %d packets (~%d ms)",
                          pk.queue_ms, pk.per_pkt, btlink_media_cap(link), btlink_media_cap(link) * pkt_ms);
@@ -3245,51 +3224,55 @@ stream_setup:
         if (ahead_ms < -300) {           /* fell behind (stall): resync */
             t_start = now - samples * 1000L / scfg.sample_rate;
         }
-        if (next_cap_ms > 0) {
-            if (now < next_cap_ms && ahead_ms > 0) {
-                long wait = next_cap_ms - now;
-                if (wait > 3) wait = 3;
-                (void)btlink_pump(link, (int)wait);
-                continue;
+        {
+            long sil_floor = reads_ok > 0 ? -15 : 0;
+            if (next_cap_ms > 0) {
+                if (now < next_cap_ms && ahead_ms > sil_floor) {
+                    long wait = next_cap_ms - now;
+                    if (wait > 3) wait = 3;
+                    (void)btlink_pump(link, (int)wait);
+                    continue;
+                }
+                next_cap_ms = 0;
             }
-            next_cap_ms = 0;
-        }
 
-        nframes = cap ? avcap2_session_read_s16(cap, pcm, PCM_CAP_FRAMES, &peak) : -1;
-        if (nframes > 0) {
-            reads_ok++;
-            if (peak > peak_seen) peak_seen = peak;
-            cap_reopen_ms = 0;
-            cap_reopens = 0;
-        } else {
-            /* No capture data: back off briefly when ahead of the clock
-             * instead of polling at ~500 Hz; keep the clock fed with
-             * silence once due, and reopen capture if the session died. */
-            if (nframes == 0) {
-                reads_empty++;
-                if (ahead_ms > 0) { next_cap_ms = now + 3; continue; }
-            } else if (!g_rest_stop && !g_rest_down && !g_rest_going_down && !hb_stop_requested()) {
-                if (cap_reopen_ms == 0) {
-                    /* Grace window so rest_thread (250 ms poll) can stop the
-                     * stream before we touch libSceAvcap2 during suspend. */
-                    cap_reopen_ms = now + 3000;
-                } else if (now >= cap_reopen_ms && cap_reopens < 3) {
-                    avcap2_session *new_cap;
-                    cap_reopens++;
-                    cap_reopen_ms = now + 5000;
-                    log_line("avcap2: capture session stopped, reopening (%d of 3)", cap_reopens);
-                    if (cap) { avcap2_session_close(cap); cap = NULL; }
-                    new_cap = avcap2_session_open();
-                    if (new_cap) {
-                        cap = new_cap;
-                        cap_reopen_ms = 0;
-                        next_cap_ms = 0;
-                        ctl_event_locked(&g_ctl, "Audio capture restarted");
+            nframes = cap ? avcap2_session_read_f32(cap, fpcm, PCM_CAP_FRAMES, &peak) : -1;
+            if (nframes > 0) {
+                reads_ok++;
+                if (peak > peak_seen) peak_seen = peak;
+                cap_reopen_ms = 0;
+                cap_reopens = 0;
+            } else {
+                /* No capture data: back off briefly when ahead of the clock
+                 * (plus 15 ms jitter grace once audio is flowing) instead of
+                 * injecting silence; feed silence only when truly due, and
+                 * reopen capture if the session died. */
+                if (nframes == 0) {
+                    reads_empty++;
+                    if (ahead_ms > sil_floor) { next_cap_ms = now + 3; continue; }
+                } else if (!g_rest_stop && !g_rest_down && !g_rest_going_down && !hb_stop_requested()) {
+                    if (cap_reopen_ms == 0) {
+                        /* Grace window so rest_thread (250 ms poll) can stop the
+                         * stream before we touch libSceAvcap2 during suspend. */
+                        cap_reopen_ms = now + 3000;
+                    } else if (now >= cap_reopen_ms && cap_reopens < 3) {
+                        avcap2_session *new_cap;
+                        cap_reopens++;
+                        cap_reopen_ms = now + 5000;
+                        log_line("avcap2: capture session stopped, reopening (%d of 3)", cap_reopens);
+                        if (cap) { avcap2_session_close(cap); cap = NULL; }
+                        new_cap = avcap2_session_open();
+                        if (new_cap) {
+                            cap = new_cap;
+                            cap_reopen_ms = 0;
+                            next_cap_ms = 0;
+                            ctl_event_locked(&g_ctl, "Audio capture restarted");
+                        }
                     }
                 }
+                nframes = PCM_CAP_FRAMES / 4;      /* silence keeps the sink fed */
+                memset(fpcm, 0, (size_t)nframes * 2 * sizeof(float));
             }
-            nframes = PCM_CAP_FRAMES / 4;      /* silence keeps the sink fed */
-            fill_tone_s16(pcm, nframes, scfg.sample_rate, &tone_phase, 0.f);
         }
         if (tone) {
             /* Tone is fixed -6 dB; only mute applies. */
@@ -3298,8 +3281,8 @@ stream_setup:
             out_peak = muted ? 0 : 500;
         } else {
             int op;
-            hb_night_process(&night, pcm, nframes);      /* before EQ / gain / limiter */
-            op = gain_apply_soft_eq(pcm, nframes * 2, gain_milli, &eq);
+            hb_night_process_f32(&night, fpcm, nframes);      /* before EQ / gain / limiter */
+            op = gain_apply_soft_eq_f32(fpcm, pcm, nframes * 2, gain_milli, &eq);
             if (op > out_peak) out_peak = op;
         }
         if (!packer_feed(&pk, pcm, nframes)) break;
@@ -3307,7 +3290,7 @@ stream_setup:
 
         if (now - t_stat >= 1000) {
             {
-                int pkt_ms = pk.per_pkt * pk.samples_per * 1000 / pk.rate_hz;
+                int pkt_ms = (int)(((long)pk.per_pkt * pk.samples_per * 1000L + pk.rate_hz / 2) / pk.rate_hz);
                 int q10 = pk.bl_n > 0 ? (int)(pk.bl_sum * 10 / pk.bl_n) : 0;
                 /* The sink's delay report survives a re-setup of the same
                  * headset (SET_CONFIGURATION clears it and many sinks only
@@ -3436,9 +3419,10 @@ stream_setup:
                 g_ctl.link_rssi = rssi;
                 g_ctl.link_lq = lqv;
                 g_ctl.drops_min = dpm;
-                g_ctl.link_score = hb_linkq_score(rssi, lqv, dpm,
-                                                  btlink_tx_backlog(link) > HB_RATE_SLACK ? btlink_tx_backlog(link) - HB_RATE_SLACK : 0,
-                                                  btlink_media_cap(link));
+                if (rssi != HB_RSSI_UNKNOWN && rssi < -20) rssi_dbm = 1;
+                g_ctl.link_score = hb_linkq_score_mode(rssi, rssi_dbm, lqv, dpm,
+                                                       btlink_tx_backlog(link) > HB_RATE_SLACK ? btlink_tx_backlog(link) - HB_RATE_SLACK : 0,
+                                                       btlink_media_cap(link));
                 if (la_on) {
                     /* Auto: one step per status second, from the packets
                      * dropped since the last one. */

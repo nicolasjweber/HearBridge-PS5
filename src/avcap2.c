@@ -515,8 +515,22 @@ int avcap2_session_usb(const avcap2_session *s)
     return s && s->tap ? 1 : 0;
 }
 
-int avcap2_session_read_s16(avcap2_session *s, int16_t *out, int max_frames,
-                            float *peak_abs)
+static int read_tap(avcap2_session *s, float *fout, int16_t *sout,
+                    int max_frames, float *peak_abs)
+{
+    int16_t tmp[2048];
+    int cap = sout ? max_frames : (max_frames > 1024 ? 1024 : max_frames);
+    int16_t *dst = sout ? sout : tmp;
+    int got = uaudio_tap_read_s16(s->tap, dst, cap, peak_abs);
+    if (got > 0 && fout) {
+        int i, ns = got * 2;
+        for (i = 0; i < ns; i++) fout[i] = (float)tmp[i] * (1.f / 32768.f);
+    }
+    return got;
+}
+
+static int read_frames(avcap2_session *s, float *fout, int16_t *sout,
+                       int max_frames, float *peak_abs)
 {
     unsigned char meta[META_SIZE];
     int got, frames;
@@ -525,15 +539,15 @@ int avcap2_session_read_s16(avcap2_session *s, int16_t *out, int max_frames,
     extern long now_ms(void);
 
     if (peak_abs) *peak_abs = 0.f;
-    if (!s || !out || max_frames <= 0 || s->dead) return -1;
+    if (!s || (!fout && !sout) || max_frames <= 0 || s->dead) return -1;
     if (s->tap) {
-        got = uaudio_tap_read_s16(s->tap, out, max_frames, peak_abs);
+        got = read_tap(s, fout, sout, max_frames, peak_abs);
         if (got >= 0) return got;
         return tap_fallback(s) == 0 ? 0 : -1;
     }
     probe_usb(s, now_ms());
     if (s->tap) {
-        got = uaudio_tap_read_s16(s->tap, out, max_frames, peak_abs);
+        got = read_tap(s, fout, sout, max_frames, peak_abs);
         return got >= 0 ? got : 0;
     }
     fill_meta(meta);
@@ -609,7 +623,6 @@ int avcap2_session_read_s16(avcap2_session *s, int16_t *out, int max_frames,
                 int c;
                 for (c = 0; c < 2; c++) {
                     float v, a;
-                    int sample;
                     if (s->fmt_s16) v = (float)si[f * nch + c] / 32768.f;
                     else v = s->buf[f * nch + c];
                     if (!(v == v) || v > 1e30f || v < -1e30f) { /* NaN / inf */
@@ -620,8 +633,15 @@ int avcap2_session_read_s16(avcap2_session *s, int16_t *out, int max_frames,
                     if (v < -1.f) v = -1.f;
                     a = v < 0 ? -v : v;
                     if (a > peak) peak = a;
-                    sample = (int)(v * 32767.f);
-                    out[f * 2 + c] = (int16_t)sample;
+                    if (fout) {
+                        fout[f * 2 + c] = v;
+                    } else {
+                        float sv = v * 32767.f + (v >= 0.f ? 0.5f : -0.5f);
+                        int sample = (int)sv;
+                        if (sample > 32767) sample = 32767;
+                        if (sample < -32767) sample = -32767;
+                        sout[f * 2 + c] = (int16_t)sample;
+                    }
                 }
             }
         }
@@ -672,4 +692,16 @@ int avcap2_session_read_s16(avcap2_session *s, int16_t *out, int max_frames,
         log_line("avcap2: Read other #%llu %#x",
                  (unsigned long long)s->reads_other, (unsigned)got);
     return 0;
+}
+
+int avcap2_session_read_s16(avcap2_session *s, int16_t *out, int max_frames,
+                            float *peak_abs)
+{
+    return read_frames(s, NULL, out, max_frames, peak_abs);
+}
+
+int avcap2_session_read_f32(avcap2_session *s, float *out, int max_frames,
+                            float *peak_abs)
+{
+    return read_frames(s, out, NULL, max_frames, peak_abs);
 }

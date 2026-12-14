@@ -4,6 +4,7 @@
 #include "eq.h"
 
 #include <stdio.h>
+#include <string.h>
 
 int gain_parse_pct(const char *p)
 {
@@ -75,9 +76,26 @@ static void limit_frame(float *l, float *r, float *peak)
 static int16_t to16(float y)
 {
     float v = y * 32767.f;
+    v += v >= 0.f ? 0.5f : -0.5f;
     if (v > 32767.f) v = 32767.f;
     if (v < -32767.f) v = -32767.f;
-    return (int16_t)v;
+    return (int16_t)(int)v;
+}
+
+static void limit_to16_pairs(const float *in, int16_t *out, int n, float g, float *peak)
+{
+    int i;
+    for (i = 0; i + 1 < n; i += 2) {
+        float l = in[i] * g, r = in[i + 1] * g;
+        limit_frame(&l, &r, peak);
+        out[i] = to16(l);
+        out[i + 1] = to16(r);
+    }
+    if (i < n) {
+        float l = in[i] * g;
+        limit_frame(&l, NULL, peak);
+        out[i] = to16(l);
+    }
 }
 
 int gain_apply_soft(int16_t *pcm, int samples, int gain_milli)
@@ -115,13 +133,36 @@ int gain_apply_soft_eq(int16_t *pcm, int samples, int gain_milli, void *eqp)
         if (n <= 0) break;
         for (i = 0; i < n; i++) buf[i] = (float)pcm[off + i] / 32768.f;
         hb_eq_process(eq, buf, n / 2);
-        for (i = 0; i < n; i += 2) {
-            float l = buf[i] * g, r = buf[i + 1] * g;
-            limit_frame(&l, &r, &peak);
-            pcm[off + i] = to16(l);
-            pcm[off + i + 1] = to16(r);
-        }
+        limit_to16_pairs(buf, pcm + off, n, g, &peak);
         off += n;
     }
+    return (int)(peak * 1000.f + 0.5f);
+}
+
+int gain_apply_soft_eq_f32(const float *in, int16_t *out, int samples,
+                           int gain_milli, void *eqp)
+{
+    hb_eq *eq = (hb_eq *)eqp;
+    float buf[2048], peak = 0.f, g;
+    int off = 0;
+
+    if (!in || !out || samples <= 0) return 0;
+    g = (float)gain_milli / 1000.f;
+    if (!eq || !eq->on) {
+        limit_to16_pairs(in, out, samples, g, &peak);
+        return (int)(peak * 1000.f + 0.5f);
+    }
+    while (off < samples) {
+        int n = samples - off;
+        if (n > (int)(sizeof buf / sizeof buf[0])) n = (int)(sizeof buf / sizeof buf[0]);
+        n &= ~1;
+        if (n <= 0) break;
+        memcpy(buf, in + off, (size_t)n * sizeof(float));
+        hb_eq_process(eq, buf, n / 2);
+        limit_to16_pairs(buf, out + off, n, g, &peak);
+        off += n;
+    }
+    if (off < samples)
+        limit_to16_pairs(in + off, out + off, samples - off, g, &peak);
     return (int)(peak * 1000.f + 0.5f);
 }
