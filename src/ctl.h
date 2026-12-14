@@ -93,9 +93,12 @@ typedef struct {
     long page_seen_ms;          /* last /api/status from a browser (monotonic ms) */
     unsigned long status_polls; /* /api/status requests: the page is open while it moves */
     int batt_pct;          /* HFP battery percent 0..100, -1 unknown */
-    int batt_src;          /* 0 none, 1 HF indicator (exact), 2 Apple (10 % steps) */
+    int batt_src;          /* 0 none, 1 HF indicator (exact), 2 Apple (10 % steps), 3 AAP (AirPods) */
     int batt_chg;          /* 1 charging (HFP dock), 0 not, -1 unknown */
     int batt_none;         /* connected a while, the headset reported nothing */
+    int batt_l, batt_l_chg;       /* AirPods left earbud: 0..100 (-1 none), charging 1/0/-1 */
+    int batt_r, batt_r_chg;       /* AirPods right earbud */
+    int batt_case, batt_case_chg; /* AirPods charging case */
     int hs_moves;          /* volume changes made on the headset itself */
     int key_vol;           /* earbud next / previous keys change the volume (all headsets, default on) */
     int key_vol_dirty;     /* write key_vol down */

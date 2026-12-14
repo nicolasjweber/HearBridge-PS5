@@ -13,6 +13,7 @@
 #define BTLINK_PSM_AVDTP     0x0019
 #define BTLINK_PSM_AVCTP     0x0017  /* AVRCP control */
 #define BTLINK_PSM_AVCTP_BR  0x001B  /* AVRCP browsing */
+#define BTLINK_PSM_AAP       0x1001  /* Apple Accessory Protocol (AirPods battery) */
 
 #define BTLINK_CHAN_MAX 16
 #define BTLINK_RX_MAX   1024
@@ -133,6 +134,14 @@ int  btlink_hfp_battery(const btlink *l);
 int  btlink_hfp_battery_src(const btlink *l);
 /* 1 = headset reports charging/docked over HFP, 0 not, -1 unknown. */
 int  btlink_hfp_battery_chg(const btlink *l);
+/* Non-blocking L2CAP open to Apple Accessory Protocol (PSM 0x1001) for
+ * AirPods battery reporting. One-shot per link; no-op if already tried. */
+void btlink_aap_connect(btlink *l);
+/* AirPods AAP summary battery (0..100, -1 unknown); optional out params
+ * receive left, right, and case percentages (-1 unknown) and charging (1/0/-1). */
+int  btlink_aap_battery(const btlink *l, int *left, int *left_chg,
+                        int *right, int *right_chg, int *kase, int *kase_chg);
+int  btlink_aap_battery_chg(const btlink *l);
 /* Bumped each time the headset itself changed the volume (its buttons/app). */
 int  btlink_avrcp_headset_moves(const btlink *l);
 /* Earbud next / previous track keys step the volume (setting, default on). */
