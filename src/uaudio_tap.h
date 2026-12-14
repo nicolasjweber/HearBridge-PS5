@@ -23,6 +23,9 @@ uaudio_tap *uaudio_tap_open(void);
 int uaudio_tap_probe(uint64_t *db, uint64_t *total);
 void        uaudio_tap_close(uaudio_tap *t);
 
+/* Pause/abort kernel reads immediately when the console is entering rest mode. */
+void        uaudio_tap_set_quiesce(int on);
+
 /* Same contract as avcap2_session_read_s16: frames read (>0), 0 when
  * nothing arrived within ~40 ms, -1 when the device is gone or stopped
  * (the caller should switch to another capture). */

@@ -1145,14 +1145,32 @@ static intptr_t libc_sym(const char *name)
     return 0;
 }
 
+static pthread_mutex_t g_dir_mu = PTHREAD_MUTEX_INITIALIZER;
+static opendir_fn g_od;
+static readdir_fn g_rd;
+static closedir_fn g_cd;
+static int g_dir_tried;
+
 static int list_ugen(char names[][32], int max)
 {
-    opendir_fn od = (opendir_fn)libc_sym("opendir");
-    readdir_fn rd = (readdir_fn)libc_sym("readdir");
-    closedir_fn cd = (closedir_fn)libc_sym("closedir");
+    opendir_fn od;
+    readdir_fn rd;
+    closedir_fn cd;
     struct dirent *e;
     DIR *dir;
     int n = 0;
+
+    pthread_mutex_lock(&g_dir_mu);
+    if ((!g_od || !g_rd || !g_cd) && !g_dir_tried) {
+        g_od = (opendir_fn)libc_sym("opendir");
+        g_rd = (readdir_fn)libc_sym("readdir");
+        g_cd = (closedir_fn)libc_sym("closedir");
+        g_dir_tried = 1;
+    }
+    od = g_od;
+    rd = g_rd;
+    cd = g_cd;
+    pthread_mutex_unlock(&g_dir_mu);
 
     if (!od || !rd || !cd) {
         log_line("usb: directory listing unavailable (opendir %p readdir %p closedir %p)",

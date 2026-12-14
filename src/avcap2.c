@@ -396,15 +396,22 @@ static avcap2_session *stereo_open(void)
 }
 
 static volatile int g_usb_probe_allow = 1;
+static volatile int g_rest_quiesce;
 
 void avcap2_set_usb_probe(int allow)
 {
     g_usb_probe_allow = allow != 0;
 }
 
+void avcap2_set_rest_quiesce(int on)
+{
+    g_rest_quiesce = on != 0;
+    uaudio_tap_set_quiesce(on);
+}
+
 avcap2_session *avcap2_session_open(void)
 {
-    uaudio_tap *tap = g_usb_probe_allow ? uaudio_tap_open() : NULL;
+    uaudio_tap *tap = (g_usb_probe_allow && !g_rest_quiesce) ? uaudio_tap_open() : NULL;
     avcap2_session *s;
 
     if (!tap) return stereo_open();
@@ -428,6 +435,10 @@ static int tap_fallback(avcap2_session *s)
 
     uaudio_tap_close(s->tap);
     s->tap = NULL;
+    if (g_rest_quiesce) {
+        s->dead = 1;
+        return -1;
+    }
     log_line("avcap2: USB headset stream gone, switching to the stereo mix");
     n = stereo_open();
     if (!n) {
@@ -464,7 +475,7 @@ static void probe_usb(avcap2_session *s, long now)
     uint64_t db = 0, total = 0;
     uaudio_tap *tap;
 
-    if (!g_usb_probe_allow) {
+    if (!g_usb_probe_allow || g_rest_quiesce) {
         s->probe_db = 0;
         return;
     }

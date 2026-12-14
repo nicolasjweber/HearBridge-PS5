@@ -117,14 +117,45 @@ static int kread64(uint64_t va, uint64_t *out)
     return kread(va, out, 8);
 }
 
-/* Steady-state read of memory that was already checked with kread() at open
- * and again in still_valid(): straight kernel_copyout, no page walk. */
+static volatile int g_uaudio_quiesce;
+
+void uaudio_tap_set_quiesce(int on)
+{
+    g_uaudio_quiesce = on != 0;
+}
+
+/* Steady-state read: validate each page mapping right before kernel_copyout so
+ * an unmapped/detached USB audio buffer during suspend cannot fault. */
 static int kread_fast(uint64_t va, void *dst, size_t len, int *rc, int *err)
 {
-    errno = 0;
-    *rc = kernel_copyout((intptr_t)va, dst, len);
-    *err = errno;
-    return *rc ? -1 : 0;
+    uint8_t *p = dst;
+
+    if (va < KBASE || va + len < va) {
+        *rc = -1;
+        *err = EFAULT;
+        return -1;
+    }
+    while (len) {
+        unsigned long pa = 0, plen = 0;
+        size_t n = 0x1000 - (size_t)(va & 0xfff);
+
+        if (n > len)
+            n = len;
+        if (kernel_proc_getpaddr(0, va, &pa, &plen) || !plen) {
+            *rc = -1;
+            *err = EFAULT;
+            return -1;
+        }
+        errno = 0;
+        *rc = kernel_copyout((intptr_t)va, p, n);
+        *err = errno;
+        if (*rc)
+            return -1;
+        va += n;
+        p += n;
+        len -= n;
+    }
+    return 0;
 }
 
 /* Every page of [va, va+len) is mapped. */
@@ -301,6 +332,8 @@ int uaudio_tap_probe(uint64_t *db, uint64_t *total)
     size_t i, k;
     int found = 0;
 
+    if (g_uaudio_quiesce)
+        return 0;
     hb_klock();
     sc = find_uaudio(&dev);
     if (sc && !kread(sc, q, sizeof(q))) {
@@ -339,6 +372,8 @@ uaudio_tap *uaudio_tap_open(void)
 {
     uaudio_tap *t;
 
+    if (g_uaudio_quiesce)
+        return NULL;
     hb_klock();
     t = open_locked();
     hb_kunlock();
@@ -462,13 +497,18 @@ static void *reader_main(void *arg)
     uaudio_tap *t = arg;
     int streak = 0;
 
-    while (!t->stop && !t->dead) {
+    while (!t->stop && !t->dead && !g_uaudio_quiesce) {
         size_t added = 0;
         int rc = 0, err = 0, bad;
         const char *what = "";
         long now = now_ms();
 
         hb_klock();
+        if (g_uaudio_quiesce) {
+            hb_kunlock();
+            t->dead = 1;
+            break;
+        }
         if (now - t->last_check_ms >= CHECK_MS) {
             t->last_check_ms = now;
             if (!still_valid(t) && !still_valid(t)) {
@@ -518,6 +558,8 @@ static void *reader_main(void *arg)
         }
         usleep(POLL_US);
     }
+    if (g_uaudio_quiesce)
+        t->dead = 1;
     return NULL;
 }
 
