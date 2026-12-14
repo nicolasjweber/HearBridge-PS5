@@ -395,9 +395,16 @@ static avcap2_session *stereo_open(void)
     return s;
 }
 
+static volatile int g_usb_probe_allow = 1;
+
+void avcap2_set_usb_probe(int allow)
+{
+    g_usb_probe_allow = allow != 0;
+}
+
 avcap2_session *avcap2_session_open(void)
 {
-    uaudio_tap *tap = uaudio_tap_open();
+    uaudio_tap *tap = g_usb_probe_allow ? uaudio_tap_open() : NULL;
     avcap2_session *s;
 
     if (!tap) return stereo_open();
@@ -457,6 +464,10 @@ static void probe_usb(avcap2_session *s, long now)
     uint64_t db = 0, total = 0;
     uaudio_tap *tap;
 
+    if (!g_usb_probe_allow) {
+        s->probe_db = 0;
+        return;
+    }
     if (now - s->probe_ms < 2000)
         return;
     s->probe_ms = now;

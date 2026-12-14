@@ -2142,6 +2142,7 @@ static void *rest_thread(void *arg)
         int a = hb_rest_step(&r, down, woke, g_stream_up, m);
         g_rest_going_down = down;
         g_rest_down = r.down;
+        avcap2_set_usb_probe(!down && !g_rest_stop && hci_usb_has_audio());
         pm = m;
         pw = w;
         if (a == HB_REST_STOP) {
@@ -3973,6 +3974,7 @@ static void usb_audio_refresh(int force)
     int sony = 0, esp = 0, changed;
     char sn[48] = "", en[48] = "";
     hci_usb_audio_scan(&sony, sn, (int)sizeof sn, &esp, en, (int)sizeof en);
+    avcap2_set_usb_probe(hci_usb_has_audio() && !g_rest_going_down && !g_rest_stop);
     if (!sony) sn[0] = 0;
     if (!esp) en[0] = 0;
     CTL_LOCK(&g_ctl);
@@ -4039,6 +4041,14 @@ static void rest_sleep_wait(hci_t *hci, a2dp_session **asess)
         if (!transport_dead(*hci)) {
             hci_scan_release(*hci);
             btlink_release(*hci);
+            if (hci->ops->cmd && hci_usb_is_external()) {
+                /* Keep a USB dongle that stays powered in Rest Mode from
+                 * answering headset pages while the console is asleep.
+                 * Never touch the internal console chip. */
+                unsigned char off = 0;
+                if (hci->ops->cmd(hci->ctx, HB_OP_WRITE_SCAN_ENABLE, &off, 1))
+                    log_line("rest: page/inquiry scan off on external adapter %s", hci_usb_node());
+            }
         }
         if (hci->ops->close) hci->ops->close(hci->ctx);
     }

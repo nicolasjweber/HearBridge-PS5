@@ -1322,11 +1322,13 @@ static int is_dualsense(int vid, int pid)
     return vid == 0x054c && (pid == 0x0ce6 || pid == 0x0df2 || pid == 0x0ecc);
 }
 
+static volatile int g_usb_has_audio;
+
 void hci_usb_audio_scan(int *sony, char *sony_name, int sony_cap,
                         int *esp, char *esp_name, int esp_cap)
 {
     char names[24][32];
-    int n, i;
+    int n, i, any_audio = 0;
 
     if (sony) *sony = 0;
     if (esp) *esp = 0;
@@ -1361,6 +1363,7 @@ void hci_usb_audio_scan(int *sony, char *sony_name, int sony_cap,
         audio = (nc > 0 && cfg_has_audio(cfg, nc)) || is_esp;
         is_sony = (!is_esp && vid == 0x054c && audio);
         if (!audio) { close(fd); continue; }
+        any_audio = 1;
         prod[0] = 0;
         memset(&di, 0, sizeof di);
         if (ioctl(fd, USB_GET_DEVICEINFO, &di) == 0 && di.udi_product[0])
@@ -1382,6 +1385,12 @@ void hci_usb_audio_scan(int *sony, char *sony_name, int sony_cap,
         }
         close(fd);
     }
+    g_usb_has_audio = any_audio;
+}
+
+int hci_usb_has_audio(void)
+{
+    return g_usb_has_audio != 0;
 }
 
 unsigned hci_usb_node_sig(void)
