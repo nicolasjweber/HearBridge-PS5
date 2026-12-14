@@ -62,6 +62,8 @@ int hci_usb_survey(void);
  * usb_audio_present stays as OR of both (compat). */
 void hci_usb_audio_scan(int *sony, char *sony_name, int sony_cap,
                         int *esp, char *esp_name, int esp_cap);
+/* 1 when the last hci_usb_audio_scan() found any USB audio device (Sony, ESP32, or DAC). */
+int  hci_usb_has_audio(void);
 /* Cheap: a hash of the ugen node names in /dev (no device is opened).
  * Changes when a USB device is plugged in or out. */
 unsigned hci_usb_node_sig(void);

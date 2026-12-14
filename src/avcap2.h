@@ -23,6 +23,10 @@ int avcap2_probe(void);
  * Avcap2 stereo mix. */
 int avcap2_session_usb(const avcap2_session *s);
 
+/* Enable or disable kernel uaudio0 polling (gated off when no USB audio
+ * device is attached or while entering rest mode). */
+void avcap2_set_usb_probe(int allow);
+
 /* Read up to max_frames stereo frames into interleaved s16le.
  * Returns frames read (>0), 0 if empty/transient, -1 on hard error.
  * If peak_abs != NULL, writes max |sample| in [0,1] for this chunk (0 if empty). */
