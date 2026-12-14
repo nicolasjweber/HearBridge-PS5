@@ -70,6 +70,17 @@ int main(void)
     for (i = 0; i < 64 && !z[i]; i++) { }
     CHECK(i == 64, "silence stays silent");
 
+    {
+        float fz[64];
+        hb_night nf;
+        hb_night_init(&nf, RATE);
+        hb_night_set(&nf, 1);
+        for (i = 0; i < 64; i++) fz[i] = 0.005f;
+        hb_night_process_f32(&nf, fz, 32);
+        CHECK(fz[62] > 0.005f && fz[62] <= HB_NIGHT_CEIL,
+              "f32 path: lifts quiet float audio without int16 quantization");
+    }
+
     printf(fails ? "FAILED (%d)\n" : "ALL OK (0 failures)\n", fails);
     return fails != 0;
 }

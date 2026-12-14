@@ -775,6 +775,7 @@ int avdtp_rebind(avdtp_session *s)
     int rsp_len = 0, sus, st;
 
     if (!s || !s->link || !s->streaming || !s->sig_scid) return 0;
+    (void)btlink_media_trim(s->link, 0);
     body[0] = (unsigned char)(s->sink.seid << 2);
     log_line("avdtp: media channel was re-configured — SUSPEND + START so the headset takes the stream again");
     sus = avdtp_cmd(s, AV_SUSPEND, body, 1, rsp, (int)sizeof rsp, &rsp_len);
@@ -792,6 +793,7 @@ void avdtp_teardown(avdtp_session *s)
     if (!s || !s->link) return;
     avdtp_dump_close(s);
     btlink_set_inbound_rx(s->link, BTLINK_PSM_AVDTP, NULL, NULL);
+    (void)btlink_media_trim(s->link, 0);
     if (s->streaming && s->sig_scid && !s->remote_closed && btlink_is_up(s->link)) {
         s->quick = 1;   /* shutting down: one short try */
         body[0] = (unsigned char)(s->sink.seid << 2);
@@ -816,6 +818,7 @@ int avdtp_switch_codec(avdtp_session *s, int want_codec, int no_xq)
     log_line("avdtp: switching codec in place (%s -> %s), the link stays up",
              s->codec.name ? s->codec.name : "?", hb_codec_key(want_codec));
     avdtp_dump_close(s);
+    (void)btlink_media_trim(s->link, 0);
     if (s->configured && !s->remote_closed) {
         /* CLOSE releases the stream; the SEP is idle again and takes a
          * new SET_CONFIGURATION. Signalling and the ACL stay up. */
@@ -829,6 +832,9 @@ int avdtp_switch_codec(avdtp_session *s, int want_codec, int no_xq)
     s->streaming = 0;
     s->configured = 0;
     s->remote_closed = 0;
+    s->remote_cfg = 0;
+    s->remote_open = 0;
+    (void)btlink_media_trim(s->link, 0);
     if (s->media_scid) {
         btlink_chan_close(s->link, s->media_scid);
         s->media_scid = 0;

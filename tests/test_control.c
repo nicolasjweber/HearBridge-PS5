@@ -579,6 +579,20 @@ int main(int argc, char **argv)
           ctl_effective_gain_milli(400, 0, 0) == 0 &&
           ctl_effective_gain_milli(400, 1, 127) == 0 &&
           ctl_effective_gain_milli(200, 0, 64) == 1357, "boost curve (500% = x10) and headset volume");
+    {
+        /* f32 path keeps quiet capture precision (0.005 * 3.76 = 0.0188 -> ~616 int16) */
+        float fin[64];
+        int16_t fout[64];
+        int i, ok = 1, pk;
+        for (i = 0; i < 64; i++) fin[i] = (i & 1) ? -0.005f : 0.005f;
+        gain_limiter_reset();
+        pk = gain_apply_soft_eq_f32(fin, fout, 64, 3760, NULL);
+        for (i = 0; i < 64; i++) {
+            int want = (i & 1) ? -616 : 616;
+            if (fout[i] < want - 2 || fout[i] > want + 2) ok = 0;
+        }
+        CHECK(ok && pk >= 18 && pk <= 20, "f32 gain path: exact boost on quiet float capture");
+    }
 
     /* ---- SDP ---- */
     {

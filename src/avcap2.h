@@ -36,4 +36,9 @@ void avcap2_set_rest_quiesce(int on);
 int avcap2_session_read_s16(avcap2_session *s, int16_t *out, int max_frames,
                             float *peak_abs);
 
+/* Read up to max_frames stereo frames into interleaved float32 [-1, 1].
+ * Same return/peak contract as avcap2_session_read_s16(). */
+int avcap2_session_read_f32(avcap2_session *s, float *out, int max_frames,
+                            float *peak_abs);
+
 #endif

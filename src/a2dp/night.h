@@ -27,6 +27,8 @@ void  hb_night_set(hb_night *n, int on);   /* off -> on starts from unity */
 float hb_night_curve_db(float level_db);
 /* In place. Off: untouched. */
 void  hb_night_process(hb_night *n, int16_t *pcm, int frames);
+/* Float32 in-place variant in [-1, 1] (avoids intermediate int16 quantization). */
+void  hb_night_process_f32(hb_night *n, float *pcm, int frames);
 /* Gain right now in tenths of a dB (status / tests). */
 int   hb_night_gain_db10(const hb_night *n);
 

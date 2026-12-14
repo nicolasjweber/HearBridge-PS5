@@ -79,29 +79,45 @@ static int16_t to_s16(float v)
     return (int16_t)(int)v;
 }
 
+static void night_frame(hb_night *n, float *lp, float *rp)
+{
+    float l = *lp, r = *rp;
+    float a = absf(l) > absf(r) ? absf(l) : absf(r);
+    float target, db, ol, or_, m;
+    n->env += (a > n->env ? n->a_env : n->r_env) * (a - n->env);
+    db = n->env > 1e-6f ? DB_PER_LOG2 * log2_fast(n->env) : -120.f;
+    target = exp2_fast(hb_night_curve_db(db) / DB_PER_LOG2);
+    n->gain += (target < n->gain ? n->a_g : n->r_g) * (target - n->gain);
+    ol = l * n->gain;
+    or_ = r * n->gain;
+    /* peaks the follower has not caught yet: hold them under -1 dBFS */
+    m = absf(ol) > absf(or_) ? absf(ol) : absf(or_);
+    if (m > HB_NIGHT_CEIL) {
+        ol *= HB_NIGHT_CEIL / m;
+        or_ *= HB_NIGHT_CEIL / m;
+    }
+    *lp = ol;
+    *rp = or_;
+}
+
 void hb_night_process(hb_night *n, int16_t *pcm, int frames)
 {
     int i;
     if (!n->on) return;
     for (i = 0; i < frames; i++) {
         float l = pcm[2 * i] / 32768.f, r = pcm[2 * i + 1] / 32768.f;
-        float a = absf(l) > absf(r) ? absf(l) : absf(r);
-        float target, db, ol, or_, m;
-        n->env += (a > n->env ? n->a_env : n->r_env) * (a - n->env);
-        db = n->env > 1e-6f ? DB_PER_LOG2 * log2_fast(n->env) : -120.f;
-        target = exp2_fast(hb_night_curve_db(db) / DB_PER_LOG2);
-        n->gain += (target < n->gain ? n->a_g : n->r_g) * (target - n->gain);
-        ol = l * n->gain;
-        or_ = r * n->gain;
-        /* peaks the follower has not caught yet: hold them under -1 dBFS */
-        m = absf(ol) > absf(or_) ? absf(ol) : absf(or_);
-        if (m > HB_NIGHT_CEIL) {
-            ol *= HB_NIGHT_CEIL / m;
-            or_ *= HB_NIGHT_CEIL / m;
-        }
-        pcm[2 * i] = to_s16(ol);
-        pcm[2 * i + 1] = to_s16(or_);
+        night_frame(n, &l, &r);
+        pcm[2 * i] = to_s16(l);
+        pcm[2 * i + 1] = to_s16(r);
     }
+}
+
+void hb_night_process_f32(hb_night *n, float *pcm, int frames)
+{
+    int i;
+    if (!n->on) return;
+    for (i = 0; i < frames; i++)
+        night_frame(n, &pcm[2 * i], &pcm[2 * i + 1]);
 }
 
 int hb_night_gain_db10(const hb_night *n)

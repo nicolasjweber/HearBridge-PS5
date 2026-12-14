@@ -120,6 +120,15 @@ int main(int argc, char **argv)
     CHECK(r.hi == 60, "high-quality mode: ceiling lifted to the sink's 60");
     hb_rate_set_ceiling(&r, 60, HB_RATE_CEIL);
     CHECK(r.hi == HB_RATE_CEIL, "standard mode: ceiling 53");
+    hb_rate_init(&r, 2, 64, 64, 0);
+    hb_rate_set_ceiling(&r, 64, 64);
+    CHECK(r.cur == 64 && r.hi == 64, "SBC HQ: remembered start bitpool 64 preserved above 53");
+    hb_rate_init(&r, 2, 64, 64, 0);
+    hb_rate_set_ceiling(&r, 64, 60);
+    CHECK(r.cur == 60 && r.hi == 60, "SBC HQ: remembered start bitpool clamped to ceiling 60");
+    (void)hb_rate_update(&r, 500, 10, 10, 1);
+    hb_rate_set_ceiling(&r, 64, 64);
+    CHECK(r.cur == 56, "SBC HQ: ceiling lift does not jump bitpool up after a step down");
 
     /* The console case: 8 frames/packet at bitpool 35 (47 pkt/s) vs ~44 credits/s. */
     o = simulate(44.0, 672, 120, 10);

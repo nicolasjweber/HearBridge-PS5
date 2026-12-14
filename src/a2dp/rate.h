@@ -20,7 +20,7 @@
 
 typedef struct {
     int lo, hi;            /* allowed range (configured range ∩ floor/ceiling) */
-    int cur;
+    int cur, start;
     long t_down, t_up, t_calm;  /* ms: last decrease, last increase, start of calm */
     long last_drops;
     int downs, ups;

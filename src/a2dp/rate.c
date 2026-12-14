@@ -36,6 +36,7 @@ void hb_rate_init(hb_rate *r, int lo, int hi, int start, long now_ms)
     if (r->lo > hi) r->lo = hi;           /* range above the floor: stay inside it */
     if (r->hi < lo) r->hi = lo;
     if (r->lo > r->hi) r->lo = r->hi;
+    r->start = start;
     r->cur = start < r->lo ? r->lo : start > r->hi ? r->hi : start;
     r->t_down = r->t_up = -100000;
     r->t_calm = now_ms;
@@ -52,6 +53,11 @@ void hb_rate_set_ceiling(hb_rate *r, int cfg_hi, int ceil)
     int hi = cfg_hi < ceil ? cfg_hi : ceil;
     if (hi < r->lo) hi = r->lo;
     r->hi = hi;
+    if (r->ups == 0 && r->downs == 0 && r->start > r->cur) {
+        int s = r->start > hi ? hi : r->start;
+        if (s < r->lo) s = r->lo;
+        r->cur = s;
+    }
     if (r->cur > hi) r->cur = hi;
 }
 

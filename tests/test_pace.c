@@ -56,6 +56,33 @@ int main(void)
     if (run("400 ms stall, stable queue", 2000, 400, qstable, &mq, &dm) || mq > PACE_TARGET_PKTS || dm < 0 || dm > 300) {
         puts("FAIL stable queue: drops in a 400 ms stall"); fails++;
     }
+    /* Microsecond pacing for fractional durations: 2 frames/pkt = 5333 us (187.5 pkt/s) */
+    {
+        long clock_us = 0, dur_us = 2L * 128L * 1000000L / 48000L, now;
+        double pkt_ms = 2.0 * 128.0 * 1000.0 / 48000.0, prod = 0;
+        long q_due[64]; int qn = 0, drops = 0, maxq = 0; long radio_free = 0;
+        for (now = 0; now < 6000; now++) {
+            while (prod <= now) {
+                if (qn == 64) { drops++; break; }
+                {
+                    long due = acl_pace_due_us(&clock_us, dur_us, now, qn);
+                    q_due[qn++] = due;
+                }
+                prod += pkt_ms;
+            }
+            while (qn && radio_free <= now && (q_due[0] <= now || qn > PACE_TARGET_PKTS)) {
+                int i; for (i = 1; i < qn; i++) q_due[i - 1] = q_due[i]; qn--;
+                radio_free = now + 2;
+            }
+            if (now > 500 && qn > maxq) maxq = qn;
+        }
+        if (drops || maxq > PACE_TARGET_PKTS) {
+            printf("FAIL us pacing 2 frames/pkt: drops=%d maxq=%d\n", drops, maxq);
+            fails++;
+        } else {
+            puts("ok   us pacing: exact 2 frames/pkt (5333 us) stays drop-free without drift");
+        }
+    }
     puts(fails ? "FAIL pacing" : "ok   pacing: no drops at normal rate, stall backlog drains to target");
     return fails != 0;
 }
