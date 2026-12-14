@@ -2800,7 +2800,10 @@ int btlink_media_trim(btlink *l, int keep)
         for (k = 0; k < l->txq_n; k++)
             if (l->txq[(l->txq_head + k) % TXQ_MAX].media) break;
         if (k == l->txq_n) break;
-        txq_remove(l, k);          /* not counted in media_dropped: on purpose */
+        /* Drop the whole ACL packet unit (start + cont fragments) so a
+         * trimmed frame never leaves an orphaned continuation or cuts a
+         * fragmented L2CAP PDU on the air. */
+        txq_drop_unit(l, k);       /* not counted in media_dropped: on purpose */
         n++;
     }
     return n;
