@@ -9,11 +9,6 @@ static const unsigned char k_handshake[16] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 
-static const unsigned char k_features[14] = {
-    0x04, 0x00, 0x04, 0x00, 0x4D, 0x00, 0xFF, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-};
-
 static const unsigned char k_req_notif[10] = {
     0x04, 0x00, 0x04, 0x00, 0x0F, 0x00, 0xFF, 0xFF, 0xFF, 0xFF
 };
@@ -31,7 +26,6 @@ static void tx(aap_state *a, const unsigned char *p, int n)
 static void send_subscribe(aap_state *a)
 {
     if (!a || a->subscribed) return;
-    tx(a, k_features, (int)sizeof k_features);
     tx(a, k_req_notif, (int)sizeof k_req_notif);
     a->subscribed = 1;
 }
@@ -141,8 +135,16 @@ void aap_input(aap_state *a, const unsigned char *d, int len)
 
     /* Battery notification: 04 00 04 00 04 00 <count> ... */
     if (len < 7 || d[0] != 0x04 || d[1] != 0x00 || d[2] != 0x04 ||
-        d[3] != 0x00 || d[4] != 0x04 || d[5] != 0x00)
+        d[3] != 0x00 || d[4] != 0x04 || d[5] != 0x00) {
+        if (d[0] == 0x04 && d[1] == 0x00 && d[2] == 0x04 && d[3] == 0x00 && len >= 6) {
+            char m[96];
+            snprintf(m, sizeof m, "aap: rx op %#04x len %d (%02x %02x %02x %02x)",
+                     d[4], len, len > 6 ? d[6] : 0, len > 7 ? d[7] : 0,
+                     len > 8 ? d[8] : 0, len > 9 ? d[9] : 0);
+            say(a, m);
+        }
         return;
+    }
 
     prev_l = a->left;
     prev_r = a->right;
