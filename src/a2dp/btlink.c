@@ -159,8 +159,8 @@ struct btlink {
     int txq_head, txq_n, txq_media;
     int tx_is_media;          /* set around a media send */
     int media_cap;            /* media queue depth for this link (tuned) */
-    long media_dur_us;        /* audio length of the next media packet (us) */
-    long media_clock_us;      /* pacing clock: due time of the next media packet (us) */
+    long media_dur_ms;        /* audio length of the next media packet */
+    long media_clock;         /* pacing clock: due time of the next media packet */
     long cur_due;
     int sniff_seen;
     unsigned char sig_id;
@@ -406,7 +406,7 @@ static int acl_submit(btlink *l, const unsigned char *pkt, int n, int first)
             /* Pace media on a monotonic clock, one packet per its audio
              * length, so credits are not taken in bursts. A backlog (clock
              * in the past) is sent as fast as credits allow. */
-            due = acl_pace_due_us(&l->media_clock_us, l->media_dur_us, now, l->txq_media);
+            due = acl_pace_due(&l->media_clock, l->media_dur_ms, now, l->txq_media);
         }
         if (l->txq_n == 0 && l->pool.outstanding < l->pool.limit && due <= now) {
             if (tx_write(l, pkt, n)) return 1;
@@ -2742,12 +2742,7 @@ void btlink_set_media_cap(btlink *l, int n)
 
 void btlink_set_media_pace(btlink *l, long ms_per_packet)
 {
-    if (l) l->media_dur_us = ms_per_packet > 0 ? ms_per_packet * 1000L : 0;
-}
-
-void btlink_set_media_pace_us(btlink *l, long us_per_packet)
-{
-    if (l) l->media_dur_us = us_per_packet > 0 ? us_per_packet : 0;
+    if (l) l->media_dur_ms = ms_per_packet;
 }
 
 void btlink_set_exclusive(btlink *l, int exclusive)
@@ -2784,7 +2779,7 @@ int btlink_media_trim(btlink *l, int keep)
         txq_drop_unit(l, k);       /* not counted in media_dropped: on purpose */
         n++;
     }
-    if (keep == 0) l->media_clock_us = 0;
+    if (keep == 0) l->media_clock = 0;
     return n;
 }
 

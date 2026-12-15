@@ -2387,7 +2387,7 @@ static void packer_size(packer *p)
     p->per_pkt = packer_fit(p);
     if (p->tune.max_pp > 0 && p->per_pkt > p->tune.max_pp) p->per_pkt = p->tune.max_pp;
     if (p->link && p->rate_hz > 0)
-        btlink_set_media_pace_us(p->link, (long)p->per_pkt * p->samples_per * 1000000L / p->rate_hz);
+        btlink_set_media_pace(p->link, (long)p->per_pkt * p->samples_per * 1000L / p->rate_hz);
 }
 
 static void packer_flush(packer *p)
@@ -3194,9 +3194,8 @@ stream_setup:
             t_start = now - samples * 1000L / scfg.sample_rate;
         }
         {
-            long sil_floor = reads_ok > 0 ? -15 : 0;
             if (next_cap_ms > 0) {
-                if (now < next_cap_ms && ahead_ms > sil_floor) {
+                if (now < next_cap_ms && ahead_ms > 0) {
                     long wait = next_cap_ms - now;
                     if (wait > 3) wait = 3;
                     (void)btlink_pump(link, (int)wait);
@@ -3213,12 +3212,11 @@ stream_setup:
                 cap_reopens = 0;
             } else {
                 /* No capture data: back off briefly when ahead of the clock
-                 * (plus 15 ms jitter grace once audio is flowing) instead of
-                 * injecting silence; feed silence only when truly due, and
-                 * reopen capture if the session died. */
+                 * instead of injecting silence; feed silence only when due,
+                 * and reopen capture if the session died. */
                 if (nframes == 0) {
                     reads_empty++;
-                    if (ahead_ms > sil_floor) { next_cap_ms = now + 3; continue; }
+                    if (ahead_ms > 0) { next_cap_ms = now + 3; continue; }
                 } else if (!g_rest_stop && !g_rest_down && !g_rest_going_down && !hb_stop_requested()) {
                     if (cap_reopen_ms == 0) {
                         /* Grace window so rest_thread (250 ms poll) can stop the
