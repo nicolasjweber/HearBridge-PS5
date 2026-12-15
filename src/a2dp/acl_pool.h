@@ -38,12 +38,10 @@ int acl_pool_disconnected(acl_pool *p, long now);
  * advances the clock by dur_ms. A clock in the past (backlog) is
  * clamped to at most 250 ms behind, so catch-up goes at credit speed. */
 long acl_pace_next(long *clock, long dur_ms, long now);
-long acl_pace_next_us(long *clock_us, long dur_us, long now_ms);
 /* Media pacing target: above this many queued media packets, pacing does
  * not hold packets back (the backlog drains as fast as credits allow). */
 #define PACE_TARGET_PKTS 3
 #define PACE_CATCHUP_MS  60
 long acl_pace_due(long *clock, long dur_ms, long now, int backlog);
-long acl_pace_due_us(long *clock_us, long dur_us, long now_ms, int backlog);
 
 #endif
