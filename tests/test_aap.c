@@ -32,10 +32,6 @@ int main(void)
         0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x02, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
     };
-    static const unsigned char exp_feat[14] = {
-        0x04, 0x00, 0x04, 0x00, 0x4D, 0x00, 0xFF, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-    };
     static const unsigned char exp_notif[10] = {
         0x04, 0x00, 0x04, 0x00, 0x0F, 0x00, 0xFF, 0xFF, 0xFF, 0xFF
     };
@@ -52,15 +48,14 @@ int main(void)
           nout == 1 && outn[0] == 16 && !memcmp(out[0], exp_hs, 16),
           "open: sends 16-byte AAP handshake");
 
-    /* Handshake ACK triggers feature flags + notification request once. */
+    /* Handshake ACK triggers notification request once. */
     {
         static const unsigned char ack[8] = { 0x01, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00 };
         nout = 0;
         aap_input(&a, ack, (int)sizeof ack);
-        CHECK(a.handshaked && a.subscribed && nout == 2 &&
-              outn[0] == 14 && !memcmp(out[0], exp_feat, 14) &&
-              outn[1] == 10 && !memcmp(out[1], exp_notif, 10),
-              "ack: sends feature flags and notification subscription");
+        CHECK(a.handshaked && a.subscribed && nout == 1 &&
+              outn[0] == 10 && !memcmp(out[0], exp_notif, 10),
+              "ack: sends notification subscription without feature flags");
         nout = 0;
         aap_input(&a, ack, (int)sizeof ack);
         CHECK(nout == 0, "ack: repeated ACK does not re-subscribe");
@@ -76,9 +71,8 @@ int main(void)
         aap_tick(&b, 1500);
         CHECK(!b.subscribed && nout == 0, "tick: waits before 600 ms");
         aap_tick(&b, 1600);
-        CHECK(b.subscribed && nout == 2 &&
-              outn[0] == 14 && !memcmp(out[0], exp_feat, 14) &&
-              outn[1] == 10 && !memcmp(out[1], exp_notif, 10),
+        CHECK(b.subscribed && nout == 1 &&
+              outn[0] == 10 && !memcmp(out[0], exp_notif, 10),
               "tick: subscribes after 600 ms if no ACK arrived");
     }
 
@@ -164,9 +158,11 @@ int main(void)
         aap_input(&t, trunc, (int)sizeof trunc);
         CHECK(t.left.pct == 55 && t.right.pct == -1 && t.battery == 55,
               "safety: truncated entry stops at packet length cleanly");
+        logbuf[0] = 0;
         aap_input(&t, other, (int)sizeof other);
-        CHECK(t.left.pct == 55 && t.battery == 55 && t.battery_seq == 1,
-              "safety: non-battery AAP opcode ignored without altering state");
+        CHECK(t.left.pct == 55 && t.battery == 55 && t.battery_seq == 1 &&
+              strstr(logbuf, "aap: rx op 0x09") != NULL,
+              "safety: non-battery AAP opcode logged without altering state");
     }
 
     /* Name hint helper. */
