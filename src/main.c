@@ -2819,6 +2819,10 @@ stream_setup:
     /* SBC HQ may climb above 53 (to the sink's maximum); SBC-XQ (dual
      * channel) stops at its own ceiling. */
     hb_rate_set_ceiling(&pk.rate, av.bitpool_hi ? av.bitpool_hi : av.bitpool, av.codec.ceil);
+    /* Baseline against existing drops on this link (in-place codec switches
+     * keep the same btlink, so prior drops must not trigger a fake dip on
+     * packet #1). */
+    pk.rate.last_drops = btlink_tx_dropped(link);
     log_line("stream: media MTU %u, SBC frame %d bytes, %d frames/packet, bitpool %d "
              "(adapts %d-%d)", mtu, pk.fsz, pk.per_pkt, sbc_encoder_bitpool(enc),
              pk.rate.lo, pk.rate.hi);
